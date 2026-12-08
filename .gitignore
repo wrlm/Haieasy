@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.log
+
+# Local credentials & exported user recordings (NEVER commit!)
+token.json
+*.token.json
+downloads/
+*.mp3
+*.avo
+*.wav
+*.ogg
+*.bin
+*.apk
+
+# macOS / Xcode user state
+.DS_Store
+build/
+DerivedData/
+*.ipa
+*.xcarchive
+*.xcuserstate
+xcuserdata/
