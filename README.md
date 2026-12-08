@@ -48,7 +48,8 @@ python python/r1_gui.py
 界面支持：
 - **只读探测**（零写入，先看 `isBind` 与当前 Token 能否通过）；
 - **连接设备 / 解绑并接管**（解绑前有弹窗二次警告，接管后自动生成 `python/token.json`）；
-- **导出 MP3 录音**（BLE 约 `20 KB/s`，实机验证导出的 `.avo` 本质为标准 **MPEG2 Layer III MP3, 16 kHz, 64 kbps**，自动保存为 `.mp3` 直接可听）；
+- **导出 MP3 录音**（支持 **BLE** 约 `20 KB/s` 与 **Wi-Fi 热点高速传输 TCP `8081`** 双通道；实机验证导出的 `.avo` 本质为标准 **MPEG2 Layer III MP3, 16 kHz, 64 kbps**，自动保存为 `.mp3` 直接可听）；
+- **Wi-Fi 热点一键开启/监听/关闭**：自动根据 `productKey` 与 `deviceName` 推算热点 SSID 与密码，一键复制密码、启动本地 WebSocket Server 并在认证后自动切换高速导出与删除；
 - **远程开始/结束录音**、**开启/关闭 U 盘模式**（注：U 盘模式开启期间设备无法录音，日常请关闭）、**删除设备文件**。
 
 ### 3. 命令行极速操作（适合批量或自动化）
@@ -65,10 +66,16 @@ python python/r1_cli.py takeover --yes-i-understand-unbind
 # 4) 查看设备上的录音列表
 python python/r1_cli.py list
 
-# 5) 导出全部录音到本地 python/downloads/（自动保存为 .mp3）
+# 5) 导出全部录音到本地 python/downloads/（BLE 常规通道，自动保存为 .mp3）
 python python/r1_cli.py download --all
 
-# 6) 可选：开启 / 关闭 U 盘模式
+# 6) 使用官方 Wi-Fi 热点高速传输通道导出（先经 BLE 开启热点，再监听 TCP 8081）
+python python/r1_cli.py wifi --all --close-wifi
+
+# 7) 若已手动连上设备热点，也可纯 Wi-Fi 模式直接等待设备接入（无需电脑蓝牙）
+python python/r1_cli.py wifi --no-ble --all
+
+# 8) 可选：开启 / 关闭 U 盘模式
 python python/r1_cli.py usb on
 python python/r1_cli.py usb off
 ```
@@ -80,7 +87,7 @@ python python/r1_cli.py usb off
 ## 快速上手 B：iPhone 纯原生客户端（[ios/](ios)）
 
 `ios/` 目录内置了一套零第三方依赖的 SwiftUI iOS 客户端（`R1Note`）：
-- **无第三方库**：因为实测录音卡吐出的直接就是标准 MP3，`AVAudioPlayer` 原生直播、支持倍速（`1.0x~2.0x`）、拖动进度条、AirDrop/微信分享，并开启了 `UIFileSharingEnabled`（导出的音频直接在 iPhone 自带「文件」App 内可见）；
+- **无第三方库**：内置纯 Apple `Network.framework`（`NWListener` + `NWProtocolWebSocket`）Wi-Fi 热点高速传输，以及 `AVAudioPlayer` 原生 MP3 直播（支持倍速 `1.0x~2.0x`、拖动进度条、AirDrop/微信分享），并开启了 `UIFileSharingEnabled`（导出的音频直接在 iPhone 自带「文件」App 内可见）；
 - **免费个人 Apple ID 即可自签安装（无需购买 ¥688 开发者账号）**：
   - **有 Mac**：打开 `ios/R1Note.xcodeproj`，在 `Signing & Capabilities` 选自己的个人 Apple ID，改个专属 `Bundle Identifier` 后插上 iPhone 按 `Cmd + R` 运行（个人免费证书每 7 天续签一次，已保存的录音不会丢）；
   - **只有 Windows + iPhone（无 Mac）**：Fork 本仓库后在 GitHub Actions 运行 `.github/workflows/build-ipa.yml`，下载生成的无签名 `R1Note-unsigned.ipa`，在 Windows 上通过 **Sideloadly / AltStore** 用个人 Apple ID 自签装入 iPhone。

@@ -1,10 +1,9 @@
 """HaiEasy AI Note / R1 通用桌面控制台（Windows / macOS / Linux）。
 
 特性：
-- 全自动扫描识别全部已知品牌前缀 / 0x1910 服务 / 0xF360 厂商广播，无任何硬编码设备序列号；
-- 凭证持久化在同目录 token.json（首次使用可先点「只读探测」）；
-- 提供明确二次确认的「强制解绑 UNBIND」按钮，防止误触导致设备隐私清理；
-- 支持：连接/断开、电量/空间、远程录音、U 盘模式切换、多文件下载与单文件删除。
+- 支持 BLE 日常控制与下载 + Wi-Fi 热点 (TCP 8081) 高速批量导出；
+- 全自动扫描识别全部已知品牌前缀 / 0x1910 服务 / 0xF360 厂商广播，无硬编码设备序列号；
+- Wi-Fi 已握手连入时，列文件/下载/删除操作自动优先走高速 Wi-Fi 通道。
 """
 from __future__ import annotations
 
@@ -22,11 +21,13 @@ from r1_core import (
     DEFAULT_RAW_TOKEN,
     R1Session,
     RemoteFile,
+    derive_wifi_credentials,
     discover_r1_devices,
     format_size,
     load_token_config,
     save_token_config,
 )
+from r1_wifi import R1WifiServer
 
 HERE = Path(__file__).resolve().parent
 TOKEN_FILE = HERE / "token.json"
@@ -44,6 +45,11 @@ STATE = {
     "space_used": 0,
     "usb": None,
     "recording": False,
+    "wifi_listening": False,
+    "wifi_authed": False,
+    "wifi_peer": "",
+    "wifi_ssid": "",
+    "wifi_pw": "",
     "busy": False,
     "task": "",
     "progress": None,
@@ -72,6 +78,7 @@ class Engine:
         self.loop = asyncio.new_event_loop()
         self.ready = threading.Event()
         self.r1: R1Session | None = None
+        self.wifi_srv: R1WifiServer | None = None
         self.active: asyncio.Task | None = None
         self.alock: asyncio.Lock | None = None
         self.cancel_dl = False
@@ -113,10 +120,13 @@ class Engine:
                 self.active = None
                 set_state(busy=False, task="", progress=None)
 
-    def _require(self) -> R1Session:
+    def _require_ble(self) -> R1Session:
         if not self.r1 or not self.r1.client or not self.r1.client.is_connected:
-            raise RuntimeError("设备未连接，请先点击「连接设备」")
+            raise RuntimeError("蓝牙未连接，请先点击「连接设备」")
         return self.r1
+
+    def _wifi_ready(self) -> bool:
+        return self.wifi_srv is not None and self.wifi_srv.authenticated
 
     async def _scan_one(self, prefer_addr: str = ""):
         log("扫描 BLE 设备（8 秒）...")
@@ -146,7 +156,7 @@ class Engine:
                 log("只读测试：当前 Token 鉴权通过！(可直接点「连接设备」)")
             else:
                 st = hs.status if hs else "?"
-                log(f"只读测试：当前 Token 被拒 status={st}（若卡内无重要旧录音可点「强制解绑重连」）")
+                log(f"只读测试：当前 Token 被拒 status={st}（若卡内无重要旧录音可点「解绑并接管」）")
 
     async def op_connect(self, raw_token: str, direct_token: bool, allow_unbind: bool = False):
         if self.r1 and self.r1.client and self.r1.client.is_connected:
@@ -166,7 +176,8 @@ class Engine:
             ssn = await r1.read_ssn()
             if not ssn:
                 raise RuntimeError("未收到 SSN 回包，握手终止")
-            set_state(name=ssn.device_name or dev.name, ssn=ssn.raw_ssn, bind=ssn.is_bind)
+            ssid, pw = derive_wifi_credentials(ssn, ble_name=dev.name)
+            set_state(name=ssn.device_name or dev.name, ssn=ssn.raw_ssn, bind=ssn.is_bind, wifi_ssid=ssid, wifi_pw=pw)
             log(f"SSN: deviceName={ssn.device_name}  fw={ssn.ver_flag}{ssn.fw_version}  isBind={ssn.is_bind}")
 
             hs = await r1.authenticate(raw_token, ssn.device_name, direct_token=direct_token)
@@ -175,7 +186,7 @@ class Engine:
 
             if not hs.ok:
                 if not allow_unbind:
-                    raise RuntimeError(f"握手被拒 status={hs.status}：设备绑定在其他 Token 上（如需解绑请用右侧「解绑并重连」）")
+                    raise RuntimeError(f"握手被拒 status={hs.status}：设备绑定在其他 Token 上（如需解绑请用「解绑并接管」）")
                 log("开始发送 UNBIND (01 05 00 01) 并等待设备重启连接...")
                 await r1.send_unbind()
                 await r1.__aexit__(None, None, None)
@@ -189,8 +200,9 @@ class Engine:
                 ssn = await r1.read_ssn()
                 if not ssn:
                     raise RuntimeError("重连后读取 SSN 失败")
-                set_state(name=ssn.device_name or dev2.name, address=dev2.address, mtu=r1.mtu_size, ssn=ssn.raw_ssn, bind=ssn.is_bind)
-                log(f"重连后 isBind={ssn.is_bind}")
+                ssid, pw = derive_wifi_credentials(ssn, ble_name=dev2.name)
+                set_state(name=ssn.device_name or dev2.name, address=dev2.address, mtu=r1.mtu_size,
+                          ssn=ssn.raw_ssn, bind=ssn.is_bind, wifi_ssid=ssid, wifi_pw=pw)
                 hs = await r1.authenticate(raw_token, ssn.device_name, direct_token=direct_token)
                 if not hs or not hs.ok:
                     raise RuntimeError(f"重新握手仍失败 status={hs.status if hs else '?'}")
@@ -216,11 +228,13 @@ class Engine:
             await self.r1.__aexit__(None, None, None)
             self.r1 = None
         set_state(connected=False, usb=None, recording=False, progress=None, battery=None,
-                  space_total=0, space_used=0, files=[], mtu=0, ssn="", bind=None)
-        log("已断开连接")
+                  space_total=0, space_used=0, mtu=0, ssn="", bind=None)
+        if not self._wifi_ready():
+            set_state(files=[])
+        log("蓝牙已断开连接")
 
     async def op_refresh(self):
-        r1 = self._require()
+        r1 = self._require_ble()
         batt = await r1.get_battery()
         space = await r1.get_space()
         if batt is not None:
@@ -233,13 +247,19 @@ class Engine:
         log(f"状态：电量={b_str}  存储={sp_str}")
 
     async def op_list(self):
-        r1 = self._require()
+        if self._wifi_ready():
+            assert self.wifi_srv is not None
+            files = await self.wifi_srv.list_files()
+            set_state(files=files)
+            log(f"[Wi-Fi] 读取到 {len(files)} 个录音文件")
+            return
+        r1 = self._require_ble()
         files = await r1.list_sessions()
         set_state(files=files)
-        log(f"文件数 {len(files)}" + ("" if files else "（设备上暂无录音）"))
+        log(f"[BLE] 读取到 {len(files)} 个录音文件" + ("" if files else "（设备上暂无录音）"))
 
     async def op_usb(self, on: bool):
-        r1 = self._require()
+        r1 = self._require_ble()
         res = await r1.set_usb_mode(on)
         if not res:
             log("无 ENABLE_USB 回包，固件可能未响应")
@@ -248,12 +268,12 @@ class Engine:
         set_state(usb=usbms)
         log(f"ENABLE_USB={1 if on else 0} result={result} usbConfig={usb_cfg} usbmsCtl={usbms}")
         if usbms == 1:
-            log("U 盘模式已开启：可插数据线连接电脑（注意：该模式下设备无法新录音）")
+            log("U 盘模式已开启（注意：该模式下设备无法新录音）")
         else:
             log("U 盘模式已关闭，正常录音功能恢复")
 
     async def op_record(self, start: bool):
-        r1 = self._require()
+        r1 = self._require_ble()
         if start:
             if snap().get("usb") == 1:
                 log("当前处于 U 盘模式，先自动关闭 U 盘模式...")
@@ -270,34 +290,78 @@ class Engine:
             await self.op_refresh()
             await self.op_list()
 
+    async def _ensure_wifi_server(self, raw_token: str, direct_token: bool):
+        if self.wifi_srv is None:
+            def on_status(running: bool, authed: bool, peer: str):
+                set_state(wifi_listening=running, wifi_authed=authed, wifi_peer=peer)
+            self.wifi_srv = R1WifiServer(
+                raw_token=raw_token,
+                direct_token=direct_token,
+                log_cb=log,
+                status_cb=on_status,
+            )
+        else:
+            self.wifi_srv.raw_token = raw_token
+            self.wifi_srv.direct_token = direct_token
+        await self.wifi_srv.start()
+
+    async def op_wifi_open_and_listen(self, raw_token: str, direct_token: bool, with_ble: bool):
+        if with_ble:
+            r1 = self._require_ble()
+            st = await r1.open_wifi()
+            if st is None:
+                raise RuntimeError("未收到 WIFI_OPEN 回包")
+            if st != 0:
+                raise RuntimeError(f"设备拒绝开启 Wi-Fi 热点 status={st}")
+            s = snap()
+            log(f"热点已开启！SSID={s['wifi_ssid']}  密码={s['wifi_pw']}")
+        await self._ensure_wifi_server(raw_token, direct_token)
+        log("请在电脑 Wi-Fi 列表连入设备热点，录音卡连入本机 8081 后将自动切换到高速下载通道！")
+
+    async def op_wifi_stop(self):
+        if self.wifi_srv:
+            if self.wifi_srv.authenticated:
+                log("发送关闭热点指令 (cmder=4)...")
+                await self.wifi_srv.stop_device_wifi()
+            await self.wifi_srv.stop()
+            self.wifi_srv = None
+
     async def op_download(self, rf: RemoteFile):
-        r1 = self._require()
         self.cancel_dl = False
-        log(f"开始下载 session={rf.session_id} ({format_size(rf.file_size)})")
-        last_log_pct = -10
+        via_wifi = self._wifi_ready()
+        mode = "Wi-Fi" if via_wifi else "BLE"
+        log(f"[{mode}] 开始下载 session={rf.session_id} ({format_size(rf.file_size)})")
+        last_pct = -10
 
         def on_prog(got, tot, kbps):
-            nonlocal last_log_pct
+            nonlocal last_pct
             set_state(progress=(got, tot))
             pct = (got * 100 // tot) if tot else 100
-            if pct >= last_log_pct + 20 or got == tot:
-                last_log_pct = pct
-                log(f"  进度 {got}/{tot} ({pct}%)  {kbps:.1f} KB/s")
+            if pct >= last_pct + 20 or got == tot:
+                last_pct = pct
+                log(f"  [{mode}] {got}/{tot} ({pct}%)  {kbps:.1f} KB/s")
 
-        saved, missing = await r1.download_file(
-            rf,
-            DOWNLOAD_DIR,
-            progress_cb=on_prog,
-            cancel_check=lambda: self.cancel_dl,
-        )
+        if via_wifi:
+            assert self.wifi_srv is not None
+            saved, missing = await self.wifi_srv.download_file(
+                rf, DOWNLOAD_DIR, progress_cb=on_prog, cancel_check=lambda: self.cancel_dl
+            )
+        else:
+            r1 = self._require_ble()
+            saved, missing = await r1.download_file(
+                rf, DOWNLOAD_DIR, progress_cb=on_prog, cancel_check=lambda: self.cancel_dl
+            )
         if saved:
             log(f"已保存 {saved}（缺失 {missing} B）")
 
     async def op_delete(self, rf: RemoteFile):
-        r1 = self._require()
-        ok = await r1.delete_file(rf.session_id)
+        if self._wifi_ready():
+            assert self.wifi_srv is not None
+            ok = await self.wifi_srv.delete_file(rf.session_id)
+        else:
+            r1 = self._require_ble()
+            ok = await r1.delete_file(rf.session_id)
         log("删除指令已确认" if ok else "未收到删除回包，刷新核实")
-        await self.op_refresh()
         await self.op_list()
 
 
@@ -310,9 +374,9 @@ class App:
         self.v_token = tk.StringVar(value=cfg.get("raw_token") or DEFAULT_RAW_TOKEN)
         self.v_direct = tk.BooleanVar(value=bool(cfg.get("direct_token", False)))
 
-        root.title("HaiEasy R1 抢救与恢复控制台")
-        root.geometry("960x780")
-        root.minsize(840, 660)
+        root.title("HaiEasy R1 抢救与恢复控制台（BLE + Wi-Fi 高速版）")
+        root.geometry("980x820")
+        root.minsize(860, 680)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._build()
         self.root.after(150, self._sync)
@@ -335,7 +399,7 @@ class App:
         box = ttk.LabelFrame(self.root, text=" 设备 ")
         box.pack(fill="x", padx=12, pady=(2, 6))
         grid = ttk.Frame(box)
-        grid.pack(fill="x", padx=10, pady=8)
+        grid.pack(fill="x", padx=10, pady=6)
         self.v_name = tk.StringVar(value="—")
         self.v_addr = tk.StringVar(value="—")
         self.v_mtu = tk.StringVar(value="—")
@@ -354,17 +418,38 @@ class App:
         bar.pack(fill="x", padx=12, pady=2)
         self.b_conn = ttk.Button(bar, text="连接设备", command=lambda: self.on_connect(False))
         self.b_unbind = ttk.Button(bar, text="解绑并接管 (慎用)", command=self.on_takeover_unbind)
-        self.b_disc = ttk.Button(bar, text="断开", command=self.on_disconnect)
+        self.b_disc = ttk.Button(bar, text="断开蓝牙", command=self.on_disconnect)
         self.b_ref = ttk.Button(bar, text="刷新状态", command=self.on_refresh)
         self.b_list = ttk.Button(bar, text="刷新文件列表", command=self.on_list)
         for b in (self.b_conn, self.b_unbind, self.b_disc, self.b_ref, self.b_list):
             b.pack(side="left", padx=(0, 8))
 
+        # Wi-Fi 高速传输面板
+        wb = ttk.LabelFrame(self.root, text=" Wi-Fi 热点高速传输 (TCP 8081，适合批量/大文件导出) ")
+        wb.pack(fill="x", padx=12, pady=(8, 0))
+        wrow1 = ttk.Frame(wb)
+        wrow1.pack(fill="x", padx=10, pady=(6, 4))
+        self.b_wifi_open = ttk.Button(wrow1, text="BLE 开启热点并监听 8081", command=lambda: self.on_wifi_start(True))
+        self.b_wifi_listen = ttk.Button(wrow1, text="仅监听 8081（已连热点用）", command=lambda: self.on_wifi_start(False))
+        self.b_wifi_stop = ttk.Button(wrow1, text="关闭热点恢复蓝牙", command=self.on_wifi_stop)
+        for b in (self.b_wifi_open, self.b_wifi_listen, self.b_wifi_stop):
+            b.pack(side="left", padx=(0, 8))
+        self.v_wifi_stat = tk.StringVar(value="Wi-Fi: 未启动")
+        self.l_wifi_stat = ttk.Label(wrow1, textvariable=self.v_wifi_stat, foreground="#666")
+        self.l_wifi_stat.pack(side="right")
+
+        wrow2 = ttk.Frame(wb)
+        wrow2.pack(fill="x", padx=10, pady=(0, 6))
+        self.v_wifi_cred = tk.StringVar(value="热点名/密码会在读取设备 SSN 后自动显示")
+        ttk.Label(wrow2, textvariable=self.v_wifi_cred, foreground="#444").pack(side="left")
+        self.b_copy_pw = ttk.Button(wrow2, text="复制热点密码", command=self.on_copy_wifi_pw)
+        self.b_copy_pw.pack(side="right")
+
         # U 盘与录音控制
         ctrl = ttk.LabelFrame(self.root, text=" 远程控制 & U 盘模式 ")
         ctrl.pack(fill="x", padx=12, pady=(8, 0))
         crow = ttk.Frame(ctrl)
-        crow.pack(fill="x", padx=10, pady=8)
+        crow.pack(fill="x", padx=10, pady=6)
         self.b_usb_on = ttk.Button(crow, text="开启 U 盘模式", command=lambda: self.on_usb(True))
         self.b_usb_off = ttk.Button(crow, text="关闭 U 盘模式", command=lambda: self.on_usb(False))
         self.b_rec_start = ttk.Button(crow, text="开始录音", command=lambda: self.on_record(True))
@@ -376,10 +461,10 @@ class App:
         self.l_usb.pack(side="right")
 
         # 文件列表
-        fb = ttk.LabelFrame(self.root, text=" 录音文件 ")
+        fb = ttk.LabelFrame(self.root, text=" 录音文件（Wi-Fi 连入后自动改走 Wi-Fi 高速通道） ")
         fb.pack(fill="both", expand=True, padx=12, pady=(8, 0))
         cols = ("idx", "ts", "size", "sid")
-        self.tree = ttk.Treeview(fb, columns=cols, show="headings", height=8, selectmode="browse")
+        self.tree = ttk.Treeview(fb, columns=cols, show="headings", height=7, selectmode="browse")
         for c, t, w, a in [("idx", "#", 45, "center"), ("ts", "录制时间", 220, "w"),
                            ("size", "大小", 110, "e"), ("sid", "sessionId", 140, "e")]:
             self.tree.heading(c, text=t)
@@ -391,7 +476,7 @@ class App:
         self.tree.bind("<Double-1>", lambda _e: self.on_download())
 
         drow = ttk.Frame(fb)
-        drow.pack(side="bottom", fill="x", padx=10, pady=(0, 10))
+        drow.pack(side="bottom", fill="x", padx=10, pady=(0, 8))
         self.b_dl = ttk.Button(drow, text="下载选中", command=self.on_download)
         self.b_dl_all = ttk.Button(drow, text="全部下载", command=self.on_download_all)
         self.b_del = ttk.Button(drow, text="删除选中", command=self.on_delete)
@@ -406,7 +491,7 @@ class App:
         # 日志
         lb = ttk.LabelFrame(self.root, text=" 日志 ")
         lb.pack(fill="both", expand=True, padx=12, pady=8)
-        self.txt = tk.Text(lb, height=9, wrap="none", font=("Consolas", 9),
+        self.txt = tk.Text(lb, height=8, wrap="none", font=("Consolas", 9),
                            bg="#fbfbfc", fg="#222", relief="flat", borderwidth=0)
         lsb = ttk.Scrollbar(lb, orient="vertical", command=self.txt.yview)
         self.txt.configure(yscrollcommand=lsb.set)
@@ -437,13 +522,29 @@ class App:
             self.on_connect(allow_unbind=True)
 
     def on_disconnect(self):
-        self.eng.submit(self.eng.op_disconnect, "断开", cancel_prev=True)
+        self.eng.submit(self.eng.op_disconnect, "断开蓝牙", cancel_prev=True)
 
     def on_refresh(self):
         self.eng.submit(self.eng.op_refresh, "刷新状态")
 
     def on_list(self):
         self.eng.submit(self.eng.op_list, "读取文件列表")
+
+    def on_wifi_start(self, with_ble: bool):
+        self.eng.submit(
+            lambda: self.eng.op_wifi_open_and_listen(self.v_token.get().strip(), self.v_direct.get(), with_ble=with_ble),
+            "开启 Wi-Fi 传输",
+        )
+
+    def on_wifi_stop(self):
+        self.eng.submit(self.eng.op_wifi_stop, "关闭 Wi-Fi 热点")
+
+    def on_copy_wifi_pw(self):
+        pw = snap().get("wifi_pw") or ""
+        if pw:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(pw)
+            log(f"已复制热点密码到剪贴板: {pw}")
 
     def on_usb(self, on: bool):
         self.eng.submit(lambda: self.eng.op_usb(on), "开启 U 盘模式" if on else "关闭 U 盘模式")
@@ -508,7 +609,7 @@ class App:
                 tag = ("err",)
             elif "握手成功" in m or "已保存" in m or "恢复" in m or "鉴权通过" in m:
                 tag = ("ok",)
-            elif "U 盘模式" in m or "UNBIND" in m:
+            elif "U 盘模式" in m or "UNBIND" in m or "停顿" in m:
                 tag = ("warn",)
             elif m.startswith("■") or "超时" in m:
                 tag = ("dim",)
@@ -531,6 +632,19 @@ class App:
         self.v_usb.set("U 盘: 未知" if u is None else ("U 盘: 已开启（无法录音）" if u == 1 else "U 盘: 已关闭"))
         self.l_usb.configure(foreground="#b9770e" if u == 1 else "#1e8449" if u == 0 else "#666")
 
+        if s["wifi_authed"]:
+            self.v_wifi_stat.set(f"Wi-Fi: 已就绪 ({s['wifi_peer']})")
+            self.l_wifi_stat.configure(foreground="#1e8449")
+        elif s["wifi_listening"]:
+            self.v_wifi_stat.set("Wi-Fi: 监听 8081 等待设备连入...")
+            self.l_wifi_stat.configure(foreground="#b9770e")
+        else:
+            self.v_wifi_stat.set("Wi-Fi: 未启动")
+            self.l_wifi_stat.configure(foreground="#666")
+
+        if s["wifi_ssid"]:
+            self.v_wifi_cred.set(f"热点 SSID: {s['wifi_ssid']}    密码: {s['wifi_pw']}")
+
         sig = tuple((f.session_id, f.file_size) for f in s["files"])
         if sig != self.last_files_sig:
             self.last_files_sig = sig
@@ -546,25 +660,32 @@ class App:
             self.pb["value"] = 0
             self.v_prog.set("")
 
-        conn, busy = s["connected"], s["busy"]
+        conn, busy, wifi_ok = s["connected"], s["busy"], s["wifi_authed"]
+        can_xfer = (conn or wifi_ok) and not busy
         for btn, en in (
             (self.b_probe, not conn and not busy),
             (self.b_conn, not conn and not busy),
             (self.b_unbind, not conn and not busy),
             (self.b_disc, conn),
             (self.b_ref, conn and not busy),
-            (self.b_list, conn and not busy),
+            (self.b_list, can_xfer),
+            (self.b_wifi_open, conn and not busy),
+            (self.b_wifi_listen, not busy),
+            (self.b_wifi_stop, (s["wifi_listening"] or wifi_ok) and not busy),
+            (self.b_copy_pw, bool(s["wifi_pw"])),
             (self.b_usb_on, conn and not busy),
             (self.b_usb_off, conn and not busy),
             (self.b_rec_start, conn and not busy),
             (self.b_rec_stop, conn and not busy),
-            (self.b_dl, conn and not busy),
-            (self.b_dl_all, conn and not busy and bool(s["files"])),
-            (self.b_del, conn and not busy),
+            (self.b_dl, can_xfer),
+            (self.b_dl_all, can_xfer and bool(s["files"])),
+            (self.b_del, can_xfer),
         ):
             btn.state(["!disabled"] if en else ["disabled"])
 
-        self.v_status.set(f"执行中: {s['task']}" if busy else ("已连接" if conn else "未连接"))
+        self.v_status.set(f"执行中: {s['task']}" if busy else (
+            "Wi-Fi 高速通道已就绪" if wifi_ok else ("蓝牙已连接" if conn else "未连接")
+        ))
         self.root.after(150, self._sync)
 
     def on_close(self):

@@ -77,6 +77,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
     @Published var batteryPercent: Int?
     @Published var storageSpace: R1StorageSpace?
     @Published var usbStatus: R1USBStatus?
+    @Published var wifiCredentials: R1WifiCredentials?
     @Published var isDeviceRecording: Bool = false
 
     @Published var remoteFiles: [R1RemoteFile] = []
@@ -252,6 +253,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
             if !ssn.deviceName.isEmpty {
                 connectedDeviceName = ssn.deviceName
             }
+            wifiCredentials = R1Protocol.deriveWifiCredentials(ssn: ssn, deviceName: ssn.deviceName, bleName: connectedDeviceName)
             let pc = R1Protocol.calcProductCode(deviceName: ssn.deviceName)
             log("<- SSN: deviceName=\(ssn.deviceName), fw=\(ssn.versionFlag)\(ssn.firmwareVersion), isBind=\(ssn.isBind), productCode=\(pc)", level: .success)
 
@@ -398,6 +400,25 @@ final class R1BluetoothManager: NSObject, ObservableObject {
         } else {
             log("未收到 ENABLE_USB 回包", level: .warning)
         }
+    }
+
+    func openWifiHotspot() async -> (status: Int, credentials: R1WifiCredentials)? {
+        guard isReady else { return nil }
+        log("-> 发送 WIFI_OPEN (01 0A 00) 请求开启设备热点...")
+        let frames = (try? await sendAndCollect(R1Protocol.buildWifiOpen(), waitForCmd: R1Constants.CommandID.wifiOpen.rawValue, timeout: 5.0)) ?? []
+        guard let payload = frames.first(where: { $0.0 == R1Constants.CommandID.wifiOpen.rawValue })?.1,
+              let st = R1Protocol.parseWifiOpen(payload) else {
+            log("未收到 WIFI_OPEN 回包", level: .warning)
+            return nil
+        }
+        let creds = R1Protocol.deriveWifiCredentials(ssn: ssnInfo, deviceName: connectedDeviceName, bleName: connectedDeviceName)
+        wifiCredentials = creds
+        if st == 0 {
+            log("<- 热点已开启！SSID=\(creds.ssid) 密码=\(creds.password)", level: .success)
+        } else {
+            log("<- 开启热点返回状态 status=\(st)", level: .warning)
+        }
+        return (st, creds)
     }
 
     func startRemoteRecording() async {
@@ -607,6 +628,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
         batteryPercent = nil
         storageSpace = nil
         usbStatus = nil
+        wifiCredentials = nil
         remoteFiles = []
         isDeviceRecording = false
         maxWriteLength = 0

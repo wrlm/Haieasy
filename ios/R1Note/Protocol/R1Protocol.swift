@@ -70,6 +70,11 @@ struct R1SessionListPage: Equatable {
     let items: [R1RemoteFile]
 }
 
+struct R1WifiCredentials: Equatable {
+    let ssid: String
+    let password: String
+}
+
 struct R1AudioChunk {
     let sessionId: Int32
     let offset: Int
@@ -248,6 +253,28 @@ enum R1Protocol {
         commandHeader(.wifiOpen)
     }
 
+    static func deriveWifiCredentials(ssn: R1SSNInfo?, deviceName: String, bleName: String) -> R1WifiCredentials {
+        let dn = (ssn?.deviceName.isEmpty == false ? ssn?.deviceName : nil) ?? deviceName
+        let secret = ssn?.deviceSecret ?? ""
+        let last4 = String(dn.suffix(4))
+        let pw = String(dn.suffix(8))
+
+        let ssid: String
+        if secret.contains("b69bc59a4655") {
+            ssid = last4.isEmpty ? (bleName.isEmpty ? "BOTSLAB-AINOTE" : bleName) : "BOTSLAB-AINOTE-\(last4)"
+        } else if !last4.isEmpty {
+            ssid = "Haieasy AI Note \(last4)"
+        } else {
+            ssid = bleName.isEmpty ? "Haieasy AI Note" : bleName
+        }
+        return R1WifiCredentials(ssid: ssid, password: pw)
+    }
+
+    static func parseWifiOpen(_ payload: Data) -> Int? {
+        guard !payload.isEmpty else { return nil }
+        return Int(payload[0])
+    }
+
     // MARK: 拆包
 
     static func decodePacket(_ raw: Data) -> R1Packet {
@@ -380,6 +407,76 @@ enum R1Protocol {
 
     static func readInt32LE(_ data: Data, at offset: Int) -> Int32 {
         Int32(bitPattern: readUInt32LE(data, at: offset))
+    }
+}
+
+// MARK: - Wi-Fi WebSocket 二进制帧 (WifiDataVo)
+
+enum R1WifiFrame {
+    static func encode(cmder: UInt16, jsonString: String? = nil, binData: Data? = nil) -> Data {
+        var body = Data([0x01])
+        R1Protocol.appendUInt16LE(&body, cmder)
+
+        if let js = jsonString, !js.isEmpty {
+            let jb = Data(js.utf8)
+            R1Protocol.appendUInt16LE(&body, UInt16(jb.count))
+            body.append(jb)
+        }
+        if let bin = binData, !bin.isEmpty {
+            body.append(bin)
+        }
+
+        let totalLen = UInt32(body.count + 3)
+        var out = Data([
+            UInt8(totalLen & 0xFF),
+            UInt8((totalLen >> 8) & 0xFF),
+            UInt8((totalLen >> 16) & 0xFF)
+        ])
+        out.append(body)
+        return out
+    }
+
+    static func encodeJSON(_ dict: [String: Any]) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func decode(_ raw: Data) -> (version: UInt8, cmder: UInt16, json: [String: Any]?, binData: Data)? {
+        guard raw.count >= 6 else { return nil }
+        let s = raw.startIndex
+        let totalLen = Int(raw[s]) | (Int(raw[s + 1]) << 8) | (Int(raw[s + 2]) << 16)
+        let version = raw[s + 3]
+        let cmder = R1Protocol.readUInt16LE(raw, at: 4)
+
+        if raw.count < 8 || totalLen <= 6 {
+            return (version, cmder, nil, Data())
+        }
+
+        let jsonLen = Int(R1Protocol.readUInt16LE(raw, at: 6))
+        var pos = 8
+        var jsonDict: [String: Any]? = nil
+        if jsonLen > 0, pos + jsonLen <= raw.count {
+            let jData = raw.subdata(in: (s + pos)..<(s + pos + jsonLen))
+            jsonDict = (try? JSONSerialization.jsonObject(with: jData, options: [])) as? [String: Any]
+            pos += jsonLen
+        }
+
+        let endBound = min(raw.count, max(pos, totalLen))
+        let binData = endBound > pos ? raw.subdata(in: (s + pos)..<(s + endBound)) : Data()
+        return (version, cmder, jsonDict, binData)
+    }
+
+    static func parseSessionItems(binData: Data) -> [R1RemoteFile] {
+        var items: [R1RemoteFile] = []
+        var offset = 0
+        while offset + 10 <= binData.count {
+            let sid = R1Protocol.readInt32LE(binData, at: offset)
+            let size = R1Protocol.readUInt32LE(binData, at: offset + 4)
+            let attr = R1Protocol.readUInt16LE(binData, at: offset + 8)
+            items.append(R1RemoteFile(sessionId: sid, fileSize: size, attr: attr))
+            offset += 10
+        }
+        return items
     }
 }
 

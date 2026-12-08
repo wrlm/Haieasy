@@ -15,11 +15,13 @@ from r1_core import (
     DEFAULT_RAW_TOKEN,
     R1Session,
     calc_product_code,
+    derive_wifi_credentials,
     discover_r1_devices,
     format_size,
     load_token_config,
     save_token_config,
 )
+from r1_wifi import R1WifiServer, get_local_ipv4s
 
 HERE = Path(__file__).resolve().parent
 TOKEN_FILE = HERE / "token.json"
@@ -266,6 +268,72 @@ async def cmd_delete(args) -> int:
     return 0
 
 
+async def cmd_wifi(args) -> int:
+    raw_token, direct = resolve_token(args)
+    if not args.no_ble:
+        r1, ssn = await _connect_ready(args)
+        async with r1:
+            st = await r1.open_wifi()
+            if st is None:
+                print("[!] 未收到 WIFI_OPEN 回包，设备可能不支持或当前状态受限。")
+                return 2
+            if st != 0:
+                print(f"[!] 设备拒绝开启热点 status={st}")
+                return 3
+            ssid, pw = derive_wifi_credentials(ssn)
+            print("\n[+] 设备 Wi-Fi 热点已开启！")
+            print(f"    热点名称 (SSID): {ssid}")
+            print(f"    热点密码 (Pass): {pw}")
+    else:
+        print("\n[*] 已跳过 BLE 开启步骤（--no-ble），直接启动本地 WebSocket 监听...")
+
+    srv = R1WifiServer(raw_token=raw_token, direct_token=direct, log_cb=lambda m: print(m, flush=True))
+    await srv.start()
+    print("\n[*] 请将电脑连入上述 Wi-Fi 热点（如弹出 Windows 防火墙提示，请允许 Python 访问网络）。")
+    print(f"[*] 等待录音卡主动连接本机端口 {srv.port}（最长 {int(args.wait_wifi)} 秒）...")
+
+    try:
+        if not await srv.wait_ready(timeout=args.wait_wifi):
+            print("[!] 超时未收到录音卡 Wi-Fi 握手。请检查电脑是否已连入热点、或放行 TCP 8081 防火墙。")
+            return 4
+
+        files = await srv.list_files()
+        print(f"\n[+] Wi-Fi 读取到 {len(files)} 个录音文件：")
+        for idx, f in enumerate(files, 1):
+            print(f"  [{idx}] sessionId={f.session_id}  时间={f.display_time}  大小={format_size(f.file_size)}")
+
+        if files and not args.list_only:
+            out_dir = Path(args.out).resolve()
+            if args.session is not None:
+                targets = [f for f in files if f.session_id == args.session]
+            elif args.all:
+                targets = files
+            else:
+                targets = [files[0]]
+                print(f"\n[*] 默认高速下载最新 1 条 ({targets[0].session_id})；传 --all 可全部下载。")
+
+            for f in targets:
+                print(f"\n[*] Wi-Fi 下载 session={f.session_id} ({format_size(f.file_size)}) ...")
+                last_pct = -1
+
+                def on_prog(got, tot, kbps):
+                    nonlocal last_pct
+                    pct = (got * 100 // tot) if tot else 100
+                    if pct >= last_pct + 10 or got == tot:
+                        last_pct = pct
+                        print(f"    {got}/{tot} ({pct}%)  {kbps:.1f} KB/s", flush=True)
+
+                path, missing = await srv.download_file(f, out_dir, progress_cb=on_prog)
+                print(f"[+] 已保存: {path}（缺失 {missing} B）")
+
+        if args.close_wifi:
+            print("[*] 发送退出 Wi-Fi 热点指令 (cmder=4)...")
+            await srv.stop_device_wifi()
+    finally:
+        await srv.stop()
+    return 0
+
+
 def build_parser():
     p = argparse.ArgumentParser(description="HaiEasy AI Note / R1 BLE 抢救与管理工具")
     p.add_argument("--address", help="指定蓝牙设备地址 / UUID（可选）")
@@ -299,6 +367,15 @@ def build_parser():
     s_del = sub.add_parser("delete", help="删除设备内指定录音")
     s_del.add_argument("--session", type=int, required=True, help="待删除的 sessionId")
     s_del.add_argument("--yes", action="store_true", help="确认删除")
+
+    s_wifi = sub.add_parser("wifi", help="通过 BLE 开启设备热点并用 Wi-Fi WebSocket (8081) 高速下载")
+    s_wifi.add_argument("--no-ble", action="store_true", help="跳过 BLE 开启步骤（已连上热点时直接监听 8081）")
+    s_wifi.add_argument("--list-only", action="store_true", help="仅列出文件不下载")
+    s_wifi.add_argument("--session", type=int, help="指定下载的 sessionId")
+    s_wifi.add_argument("--all", action="store_true", help="下载全部录音")
+    s_wifi.add_argument("--out", default=str(DEFAULT_OUT), help="保存目录（默认 python/downloads）")
+    s_wifi.add_argument("--wait-wifi", type=float, default=120.0, help="等待设备连入 8081 超时秒数（默认 120s）")
+    s_wifi.add_argument("--close-wifi", action="store_true", help="完成后发送指令关闭设备热点恢复蓝牙")
     return p
 
 
@@ -313,6 +390,7 @@ def main() -> int:
         "usb": cmd_usb,
         "record": cmd_record,
         "delete": cmd_delete,
+        "wifi": cmd_wifi,
     }
     return asyncio.run(dispatch[args.cmd](args))
 

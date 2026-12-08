@@ -158,8 +158,37 @@
 - 虽然官方 APK 客户端代码中含有 `Opus2Ogg` 工具类（针对 `16000 Hz / 1 ch / 160B packet / 20 ms` 裸 Opus 流封装 `.ogg`），但 **HaiEasy R1 实机通过 BLE 下载得到的 `.avo` 数据流实际上是无自定义包头的标准 MP3（MPEG2 LSF Layer III, 16 kHz, 64 kbps, 每帧 288 字节 / 36 ms，首字节特征 `FF F3 ...`）**。
 - 将字节流校验同步字 `0xFFE` 后直接保存为 `.mp3`，即可在 Windows / macOS / Linux / iOS `AVAudioPlayer` 中零依赖原生播放。
 
-### 4.6 备用 Wi-Fi 高速通道（APK 逆向参考）
-当录音文件较大时，APK 支持通过 `WIFI_OPEN`（`01 0A 00`）开启设备热点：
-- **SSID**（`productKey == "c198b09eb259"`）：`Haieasy AI Note ` + `deviceName[-4:]`
-- **密码**：`deviceName[-8:]`
-- 设备作为 WebSocket Client 主动连接手机/电脑端监听 **TCP `8081`** 的 WebSocket Server，`WifiDataVo` 帧以 3 字节小端长度头起封包，通过 `cmder = 2 / 11 / 12` 交互。*(注：本仓库目前主推已实机验证零缺失的 BLE 通道，Wi-Fi 通道按文档保留供进阶开发扩展。)*
+### 4.6 备用 Wi-Fi 高速传输通道（APK 逆向还原，客户端内置 WebSocket Server）
+当录音文件较大时，可先通过 BLE 开启设备自带热点，再让主机或手机作为 **WebSocket Server（TCP `8081`）** 等待设备主动反连传文件：
+
+1. **开启设备热点（BLE `cmd=10` `WIFI_OPEN`）**
+   - 发送：`01 0A 00`
+   - 设备应答 `cmd=10`：1 字节 `status`（`0` 表示热点开启成功）
+   - 凭据推导（来源 `WifiHelper.getWifiSSID` & `DeviceSettingsManager.handleV2DeviceInfo`）：
+     - 若 `SSN` 中的 `productKey == "c198b09eb259"`（国内版）：SSID = `Haieasy AI Note ` + `deviceName[-4:]`
+     - 若 `productKey == "b69bc59a4655"`（海外版）：SSID = `BOTSLAB-AINOTE-` + `deviceName[-4:]`
+     - 密码：`deviceName[-8:]`
+
+2. **WebSocket 与 `WifiDataVo` 二进制分帧**
+   - 电脑 / 手机连上设备热点后，在本地监听 **TCP `8081`** 的 RFC 6455 WebSocket Server；录音卡作为 WebSocket Client 主动接入，使用 Binary 帧收发 `WifiDataVo` 数据包：
+     - `[0..2]`：`uint24_le` 整帧总字节数（包含这 3 字节头自身）
+     - `[3]`：`0x01`（固定版本号）
+     - `[4..5]`：`uint16_le` `cmder`
+     - 当无 JSON 负载（如纯心跳响应 `cmder=3`）时：`toWriteData()` 直接止步于第 6 字节（总长 6B）
+     - 当存在 JSON 负载时：`[6..7]` `uint16_le json_len` + UTF-8 JSON 字符串 + 紧随其后的 `binData`（长度 = `total_len - 8 - json_len`）
+
+3. **核心 `cmder` 指令表**
+
+| `cmder` | 方向 | JSON 负载 / 二进制体说明 |
+| :--- | :--- | :--- |
+| `2` | 设备 → 主机 → 设备 | 设备接入后先发 `cmder=2`；主机回发 `cmder=2` `{"token":"<16B token>","stamp":<unix_sec>}` 进行鉴权 |
+| `1` | 设备 → 主机 | `HandShakeResponseVo`，Token 校验通过并建立会话 |
+| `3` | 设备 ↔ 主机 | 心跳包，主机原样回发 `cmder=3`（6 字节空包）保持长连接 |
+| `11` | 主机 → 设备 → 主机 | 请求文件列表：`{"uid":0,"start":<int>,"single":0}`；设备回 `jsonStr` `{"uid":..,"count":..,"offset":..}` + `binData`（每条 10B：`sessionId:int32_le, fileSize:uint32_le, attr:uint16_le`） |
+| `12` | 主机 → 设备 | 拉取指定字节区间音频流：`{"session":<sid>,"scene":0,"start":<int>,"end":<int>}`（异常时设备回 `cmder=12` 带非 0 `status`） |
+| `13` | 设备 → 主机 | 流式文件分片数据：`jsonStr` `{"offset":<i64>,"length":<i32>,"session":<i64>}` + 对应 `binData` MP3 分片 |
+| `9` | 主机 → 设备 | 中止/重置当前文件下载流：`{"session":<sid>,"scene":0}`（用于断片续传前重置通道） |
+| `14` | 主机 → 设备 → 主机 | 删除设备文件：`{"session":<sid>,"scene":0}` → `{"status":0}` |
+| `4` | 主机 → 设备 | 关闭设备热点并恢复常规 BLE 服务：`{"status":1}` |
+
+> 本仓库的 `python/r1_wifi.py`、`python/r1_cli.py wifi`、`python/r1_gui.py` 与 `ios/R1Note` 均已实现上述服务端与协议状态机（注：BLE 通道已由实机逐指令验证；Wi-Fi 通道严格依据官方 APK 字节码逆向还原并已完成本地 WebSocket 回环协议自测，欢迎拥有真机的用户提交实机速率反馈）。

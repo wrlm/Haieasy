@@ -11,29 +11,31 @@
 		A10000BF0000000000000004 /* R1Constants.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000003 /* R1Constants.swift */; };
 		A10000BF0000000000000006 /* R1Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000005 /* R1Protocol.swift */; };
 		A10000BF0000000000000008 /* R1BluetoothManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000007 /* R1BluetoothManager.swift */; };
-		A10000BF000000000000000A /* AudioPlayerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000009 /* AudioPlayerManager.swift */; };
-		A10000BF000000000000000C /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000B /* DeviceView.swift */; };
-		A10000BF000000000000000E /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000D /* LibraryView.swift */; };
-		A10000BF0000000000000010 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000F /* SettingsView.swift */; };
-		A10000BF0000000000000012 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000011 /* Assets.xcassets */; };
+		A10000BF000000000000000A /* R1WifiServerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000009 /* R1WifiServerManager.swift */; };
+		A10000BF000000000000000C /* AudioPlayerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000B /* AudioPlayerManager.swift */; };
+		A10000BF000000000000000E /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000D /* DeviceView.swift */; };
+		A10000BF0000000000000010 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000F /* LibraryView.swift */; };
+		A10000BF0000000000000012 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000011 /* SettingsView.swift */; };
+		A10000BF0000000000000014 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000013 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A10000PR0000000000000014 /* R1Note.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = R1Note.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000PR0000000000000016 /* R1Note.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = R1Note.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000FR0000000000000001 /* R1NoteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = R1NoteApp.swift; sourceTree = "<group>"; };
 		A10000FR0000000000000003 /* R1Constants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = R1Constants.swift; sourceTree = "<group>"; };
 		A10000FR0000000000000005 /* R1Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = R1Protocol.swift; sourceTree = "<group>"; };
 		A10000FR0000000000000007 /* R1BluetoothManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = R1BluetoothManager.swift; sourceTree = "<group>"; };
-		A10000FR0000000000000009 /* AudioPlayerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayerManager.swift; sourceTree = "<group>"; };
-		A10000FR000000000000000B /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
-		A10000FR000000000000000D /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
-		A10000FR000000000000000F /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
-		A10000FR0000000000000011 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		A10000FR0000000000000013 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A10000FR0000000000000009 /* R1WifiServerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = R1WifiServerManager.swift; sourceTree = "<group>"; };
+		A10000FR000000000000000B /* AudioPlayerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayerManager.swift; sourceTree = "<group>"; };
+		A10000FR000000000000000D /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
+		A10000FR000000000000000F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		A10000FR0000000000000011 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		A10000FR0000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A10000FR0000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		A10000PH0000000000000025 /* Frameworks */ = {
+		A10000PH0000000000000027 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -43,36 +45,36 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		A10000GR0000000000000015 = {
+		A10000GR0000000000000017 = {
 			isa = PBXGroup;
 			children = (
-				A10000GR0000000000000016 /* R1Note */,
-				A10000GR0000000000000017 /* Products */,
+				A10000GR0000000000000018 /* R1Note */,
+				A10000GR0000000000000019 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		A10000GR0000000000000017 /* Products */ = {
+		A10000GR0000000000000019 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A10000PR0000000000000014 /* R1Note.app */,
+				A10000PR0000000000000016 /* R1Note.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
-		A10000GR0000000000000016 /* R1Note */ = {
+		A10000GR0000000000000018 /* R1Note */ = {
 			isa = PBXGroup;
 			children = (
-				A10000GR0000000000000018 /* App */,
-				A10000GR0000000000000019 /* Protocol */,
-				A10000GR000000000000001A /* Services */,
-				A10000GR000000000000001B /* Views */,
-				A10000FR0000000000000011 /* Assets.xcassets */,
-				A10000FR0000000000000013 /* Info.plist */,
+				A10000GR000000000000001A /* App */,
+				A10000GR000000000000001B /* Protocol */,
+				A10000GR000000000000001C /* Services */,
+				A10000GR000000000000001D /* Views */,
+				A10000FR0000000000000013 /* Assets.xcassets */,
+				A10000FR0000000000000015 /* Info.plist */,
 			);
 			path = R1Note;
 			sourceTree = "<group>";
 		};
-		A10000GR0000000000000018 /* App */ = {
+		A10000GR000000000000001A /* App */ = {
 			isa = PBXGroup;
 			children = (
 				A10000FR0000000000000001 /* R1NoteApp.swift */,
@@ -80,7 +82,7 @@
 			path = App;
 			sourceTree = "<group>";
 		};
-		A10000GR0000000000000019 /* Protocol */ = {
+		A10000GR000000000000001B /* Protocol */ = {
 			isa = PBXGroup;
 			children = (
 				A10000FR0000000000000003 /* R1Constants.swift */,
@@ -89,21 +91,22 @@
 			path = Protocol;
 			sourceTree = "<group>";
 		};
-		A10000GR000000000000001A /* Services */ = {
+		A10000GR000000000000001C /* Services */ = {
 			isa = PBXGroup;
 			children = (
 				A10000FR0000000000000007 /* R1BluetoothManager.swift */,
-				A10000FR0000000000000009 /* AudioPlayerManager.swift */,
+				A10000FR0000000000000009 /* R1WifiServerManager.swift */,
+				A10000FR000000000000000B /* AudioPlayerManager.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
 		};
-		A10000GR000000000000001B /* Views */ = {
+		A10000GR000000000000001D /* Views */ = {
 			isa = PBXGroup;
 			children = (
-				A10000FR000000000000000B /* DeviceView.swift */,
-				A10000FR000000000000000D /* LibraryView.swift */,
-				A10000FR000000000000000F /* SettingsView.swift */,
+				A10000FR000000000000000D /* DeviceView.swift */,
+				A10000FR000000000000000F /* LibraryView.swift */,
+				A10000FR0000000000000011 /* SettingsView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -111,13 +114,13 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A10000TG000000000000001D /* R1Note */ = {
+		A10000TG000000000000001F /* R1Note */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A10000CL000000000000001F /* Build configuration list for PBXNativeTarget "R1Note" */;
+			buildConfigurationList = A10000CL0000000000000021 /* Build configuration list for PBXNativeTarget "R1Note" */;
 			buildPhases = (
-				A10000PH0000000000000024 /* Sources */,
-				A10000PH0000000000000025 /* Frameworks */,
-				A10000PH0000000000000026 /* Resources */,
+				A10000PH0000000000000026 /* Sources */,
+				A10000PH0000000000000027 /* Frameworks */,
+				A10000PH0000000000000028 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -125,25 +128,25 @@
 			);
 			name = R1Note;
 			productName = R1Note;
-			productReference = A10000PR0000000000000014 /* R1Note.app */;
+			productReference = A10000PR0000000000000016 /* R1Note.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		A10000PJ000000000000001C /* Project object */ = {
+		A10000PJ000000000000001E /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1540;
 				LastUpgradeCheck = 1540;
 				TargetAttributes = {
-					A10000TG000000000000001D = {
+					A10000TG000000000000001F = {
 						CreatedOnToolsVersion = 15.4;
 					};
 				};
 			};
-			buildConfigurationList = A10000CL000000000000001E /* Build configuration list for PBXProject "R1Note" */;
+			buildConfigurationList = A10000CL0000000000000020 /* Build configuration list for PBXProject "R1Note" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -151,29 +154,29 @@
 				en,
 				Base,
 			);
-			mainGroup = A10000GR0000000000000015;
-			productRefGroup = A10000GR0000000000000017 /* Products */;
+			mainGroup = A10000GR0000000000000017;
+			productRefGroup = A10000GR0000000000000019 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A10000TG000000000000001D /* R1Note */,
+				A10000TG000000000000001F /* R1Note */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		A10000PH0000000000000026 /* Resources */ = {
+		A10000PH0000000000000028 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000BF0000000000000012 /* Assets.xcassets in Resources */,
+				A10000BF0000000000000014 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		A10000PH0000000000000024 /* Sources */ = {
+		A10000PH0000000000000026 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -181,17 +184,18 @@
 				A10000BF0000000000000004 /* R1Constants.swift in Sources */,
 				A10000BF0000000000000006 /* R1Protocol.swift in Sources */,
 				A10000BF0000000000000008 /* R1BluetoothManager.swift in Sources */,
-				A10000BF000000000000000A /* AudioPlayerManager.swift in Sources */,
-				A10000BF000000000000000C /* DeviceView.swift in Sources */,
-				A10000BF000000000000000E /* LibraryView.swift in Sources */,
-				A10000BF0000000000000010 /* SettingsView.swift in Sources */,
+				A10000BF000000000000000A /* R1WifiServerManager.swift in Sources */,
+				A10000BF000000000000000C /* AudioPlayerManager.swift in Sources */,
+				A10000BF000000000000000E /* DeviceView.swift in Sources */,
+				A10000BF0000000000000010 /* LibraryView.swift in Sources */,
+				A10000BF0000000000000012 /* SettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
-		A10000XC0000000000000020 /* Debug */ = {
+		A10000XC0000000000000022 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
@@ -208,7 +212,7 @@
 			};
 			name = Debug;
 		};
-		A10000XC0000000000000021 /* Release */ = {
+		A10000XC0000000000000023 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
@@ -222,7 +226,7 @@
 			};
 			name = Release;
 		};
-		A10000XC0000000000000022 /* Debug */ = {
+		A10000XC0000000000000024 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -240,7 +244,7 @@
 			};
 			name = Debug;
 		};
-		A10000XC0000000000000023 /* Release */ = {
+		A10000XC0000000000000025 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -261,16 +265,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		A10000CL000000000000001E /* Build configuration list for PBXProject "R1Note" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				A10000XC0000000000000020 /* Debug */,
-				A10000XC0000000000000021 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		A10000CL000000000000001F /* Build configuration list for PBXNativeTarget "R1Note" */ = {
+		A10000CL0000000000000020 /* Build configuration list for PBXProject "R1Note" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A10000XC0000000000000022 /* Debug */,
@@ -279,7 +274,16 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A10000CL0000000000000021 /* Build configuration list for PBXNativeTarget "R1Note" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000XC0000000000000024 /* Debug */,
+				A10000XC0000000000000025 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 	};
-	rootObject = A10000PJ000000000000001C /* Project object */;
+	rootObject = A10000PJ000000000000001E /* Project object */;
 }

@@ -195,6 +195,80 @@ def build_enable_usb(enable: bool) -> bytes:
     return bytes.fromhex("01 0c 00 01" if enable else "01 0c 00 00")
 
 
+def build_wifi_open() -> bytes:
+    return bytes.fromhex("01 0a 00")
+
+
+def derive_wifi_credentials(ssn: Optional[SSNInfo], device_name: str = "", ble_name: str = "") -> tuple[str, str]:
+    """根据官方 WifiHelper.getWifiSSID 与 DeviceSettingsManager 规则推算热点名与密码。
+
+    - 国内 V2 (productKey=c198b09eb259): SSID='Haieasy AI Note ' + 末4位, 密码=deviceName[-8:]
+    - 海外 V2 (productKey=b69bc59a4655): SSID='BOTSLAB-AINOTE-' + 末4位, 密码=deviceName[-8:]
+    """
+    dn = (ssn.device_name if ssn else "") or device_name
+    secret = ssn.device_secret if ssn else ""
+    last4 = dn[-4:] if len(dn) >= 4 else dn
+    pw = dn[-8:] if len(dn) >= 8 else dn
+
+    if "b69bc59a4655" in secret:
+        ssid = f"BOTSLAB-AINOTE-{last4}" if last4 else (ble_name or "BOTSLAB-AINOTE")
+    elif "c198b09eb259" in secret or "+" in (ssn.raw_ssn if ssn else "") or dn:
+        ssid = f"Haieasy AI Note {last4}".strip()
+    else:
+        ssid = f"{ble_name}-{last4}" if (ble_name and last4) else (ble_name or "Haieasy AI Note")
+    return ssid, pw
+
+
+def pack_wifi_frame(cmder: int, json_obj: Optional[dict | str] = None, bin_data: bytes = b"") -> bytes:
+    """按 WifiDataVo.toWriteData() 格式编码 Wi-Fi WebSocket 二进制帧。"""
+    body = bytearray()
+    body.append(0x01)
+    body += struct.pack("<H", cmder & 0xFFFF)
+
+    if json_obj is not None:
+        if isinstance(json_obj, str):
+            j_str = json_obj
+        else:
+            j_str = json.dumps(json_obj, separators=(",", ":"), ensure_ascii=False)
+        if j_str:
+            jb = j_str.encode("utf-8")
+            body += struct.pack("<H", len(jb))
+            body += jb
+
+    if bin_data:
+        body += bin_data
+
+    total_len = len(body) + 3
+    hdr = bytes((total_len & 0xFF, (total_len >> 8) & 0xFF, (total_len >> 16) & 0xFF))
+    return hdr + bytes(body)
+
+
+def unpack_wifi_frame(raw: bytes) -> Optional[tuple[int, int, Optional[dict], bytes]]:
+    """按 WifiDataVo.init([B) 格式解析 Wi-Fi WebSocket 帧 -> (version, cmder, json_dict, bin_data)。"""
+    if len(raw) < 6:
+        return None
+    total_len = raw[0] | (raw[1] << 8) | (raw[2] << 16)
+    version = raw[3]
+    cmder = struct.unpack_from("<H", raw, 4)[0]
+    if len(raw) < 8 or total_len <= 6:
+        return version, cmder, None, b""
+
+    json_len = struct.unpack_from("<H", raw, 6)[0]
+    json_obj: Optional[dict] = None
+    pos = 8
+    if json_len > 0 and pos + json_len <= len(raw):
+        j_raw = raw[pos:pos + json_len].decode("utf-8", "replace")
+        pos += json_len
+        try:
+            json_obj = json.loads(j_raw)
+        except Exception:
+            json_obj = {"_raw": j_raw}
+
+    end_bound = min(total_len, len(raw)) if total_len >= pos else len(raw)
+    bin_data = raw[pos:end_bound] if end_bound > pos else b""
+    return version, cmder, json_obj, bin_data
+
+
 def build_session_list(start: int = 0, single: int = 0) -> bytes:
     return b"\x01\x1a\x00" + struct.pack("<ii", start, single) + b"\x00"
 
@@ -416,6 +490,13 @@ class R1Session:
         for cmd, raw in await self.send(build_enable_usb(enable), want_cmd=12, timeout=3.5):
             if cmd == 12 and len(raw) >= 6:
                 return raw[3], raw[4], raw[5]
+        return None
+
+    async def open_wifi(self) -> Optional[int]:
+        """发送 BLE WIFI_OPEN (01 0A 00) 开启设备热点；返回 0 表示开启成功。"""
+        for cmd, raw in await self.send(build_wifi_open(), want_cmd=10, timeout=5.0):
+            if cmd == 10 and len(raw) >= 4:
+                return raw[3]
         return None
 
     async def list_sessions(self) -> list[RemoteFile]:

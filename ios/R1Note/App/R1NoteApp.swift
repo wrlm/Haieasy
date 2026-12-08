@@ -3,17 +3,29 @@ import SwiftUI
 @main
 struct R1NoteApp: App {
     @StateObject private var ble = R1BluetoothManager()
+    @StateObject private var wifi = R1WifiServerManager()
     @StateObject private var audio = AudioPlayerManager()
 
     var body: some Scene {
         WindowGroup {
             MainTabView()
                 .environmentObject(ble)
+                .environmentObject(wifi)
                 .environmentObject(audio)
                 .onAppear {
                     ble.onFileSaved = { _ in
                         Task { @MainActor in
                             audio.reloadRecordings()
+                        }
+                    }
+                    wifi.onFileSaved = { _ in
+                        Task { @MainActor in
+                            audio.reloadRecordings()
+                        }
+                    }
+                    wifi.onLog = { msg, level in
+                        Task { @MainActor in
+                            ble.log(msg, level: level)
                         }
                     }
                 }
@@ -23,6 +35,7 @@ struct R1NoteApp: App {
 
 struct MainTabView: View {
     @EnvironmentObject private var ble: R1BluetoothManager
+    @EnvironmentObject private var wifi: R1WifiServerManager
     @EnvironmentObject private var audio: AudioPlayerManager
 
     var body: some View {
