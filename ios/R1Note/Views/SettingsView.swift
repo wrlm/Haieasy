@@ -4,14 +4,39 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject private var ble: R1BluetoothManager
     @State private var showUnbindAlert = false
-    @State private var copiedLogs = false
 
     var body: some View {
         NavigationStack {
             Form {
+                if ble.isReady {
+                    Section("已连接设备") {
+                        if let ssn = ble.ssnInfo {
+                            LabeledContent("固件版本") {
+                                Text("\(ssn.versionFlag)\(ssn.firmwareVersion)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Toggle(isOn: Binding(
+                            get: { ble.usbStatus?.isEnabled ?? false },
+                            set: { newVal in
+                                Task { await ble.setUSBMode(newVal) }
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("U 盘模式")
+                                Text("连接电脑拷贝文件用，开启时无法录音")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(ble.downloadingSessionId != nil)
+                    }
+                }
+
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("绑定 Token（默认为笔记本已接管成功的凭证）")
+                        Text("本地绑定凭证 (Token)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         TextField("输入 raw_token", text: $ble.rawToken)
@@ -20,88 +45,122 @@ struct SettingsView: View {
                             .font(.system(.body, design: .monospaced))
                     }
 
-                    Toggle("直接使用 16 字节 Token（不做 MD5）", isOn: $ble.useDirectTokenBytes)
+                    Toggle("直接使用 16 字节原始凭证", isOn: $ble.useDirectTokenBytes)
 
-                    Button("恢复默认本地 Token (haieasy_local_token_2026)") {
+                    Button("恢复默认凭证") {
                         ble.rawToken = R1Constants.defaultRawToken
                         ble.useDirectTokenBytes = false
                     }
                 } header: {
                     Text("设备鉴权")
                 } footer: {
-                    Text("若电脑端已通过 python 工具接管过设备，请在此填入 python/token.json 中的 raw_token，即可与电脑共享同一凭证直接连接。")
+                    Text("手机与电脑端使用相同 Token 时可直接互通连接，无需解绑。")
                 }
 
-                Section {
-                    Toggle("扫描附近全部蓝牙设备（排障用）", isOn: $ble.scanAllDevices)
+                Section("蓝牙与文件") {
+                    Toggle("扫描附近全部蓝牙设备", isOn: $ble.scanAllDevices)
 
                     if !ble.savedPeripheralID.isEmpty {
-                        Button("清除历史设备记忆") {
+                        Button("忘记上次连接的录音卡") {
                             ble.savedPeripheralID = ""
                         }
                     }
-                } header: {
-                    Text("扫描与连接")
+
+                    LabeledContent("文件存储位置") {
+                        Text("文件 → R1Note → Recordings")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
-                Section {
+                Section("诊断与维护") {
+                    NavigationLink {
+                        CommunicationLogsView()
+                    } label: {
+                        HStack {
+                            Label("通信日志", systemImage: "doc.text.magnifyingglass")
+                            Spacer()
+                            if !ble.logs.isEmpty {
+                                Text("\(ble.logs.count)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
                     Button(role: .destructive) {
                         showUnbindAlert = true
                     } label: {
-                        Label("手动发送强制解绑 (UNBIND)", systemImage: "exclamationmark.triangle")
-                    }
-                } header: {
-                    Text("排障工具（谨慎使用）")
-                } footer: {
-                    Text("仅当录音卡被未知 Token 锁死（握手返回 status=1）时才需使用。发送 UNBIND 会令设备立即断开蓝牙，且固件可能会同步清理旧绑定的设备录音。")
-                }
-
-                Section {
-                    if ble.logs.isEmpty {
-                        Text("暂无通信日志")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(ble.logs.reversed()) { entry in
-                            HStack(alignment: .top, spacing: 8) {
-                                Text(entry.time)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                Text(entry.message)
-                                    .font(.caption)
-                                    .foregroundStyle(color(for: entry.level))
-                            }
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("通信日志")
-                        Spacer()
-                        if !ble.logs.isEmpty {
-                            Button(copiedLogs ? "已复制" : "复制") {
-                                let text = ble.logs.map { "\($0.time) \($0.message)" }.joined(separator: "\n")
-                                UIPasteboard.general.string = text
-                                copiedLogs = true
-                                Task {
-                                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                                    copiedLogs = false
-                                }
-                            }
-                            .font(.caption)
-
-                            Button("清空") { ble.clearLogs() }
-                                .font(.caption)
-                        }
+                        Label("强制解绑设备 (UNBIND)", systemImage: "exclamationmark.triangle")
                     }
                 }
             }
-            .navigationTitle("设置与日志")
-            .alert("确定要发送 UNBIND (01 05 00 01)？", isPresented: $showUnbindAlert) {
-                Button("确认强制解绑", role: .destructive) {
+            .navigationTitle("设置")
+            .alert("确定要发送强制解绑 (UNBIND)？", isPresented: $showUnbindAlert) {
+                Button("确认解绑", role: .destructive) {
                     Task { await ble.manualForceUnbind() }
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("发送后录音卡会断开蓝牙连接，并可能清除卡内已有录音。请先确保连接处于活动状态再执行，之后等待 2 秒重新连接。")
+                Text("仅当设备被未知 Token 锁死时使用。发送后蓝牙会立即断开，且固件可能会清除卡内原有录音。")
+            }
+        }
+    }
+}
+
+private struct CommunicationLogsView: View {
+    @EnvironmentObject private var ble: R1BluetoothManager
+    @State private var copiedLogs = false
+
+    var body: some View {
+        Group {
+            if ble.logs.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "doc.text")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("暂无通信日志")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
+            } else {
+                List {
+                    ForEach(ble.logs.reversed()) { entry in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(entry.time)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Text(entry.message)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(color(for: entry.level))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .navigationTitle("通信日志")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !ble.logs.isEmpty {
+                    Button(copiedLogs ? "已复制" : "复制") {
+                        let text = ble.logs.map { "\($0.time) \($0.message)" }.joined(separator: "\n")
+                        UIPasteboard.general.string = text
+                        copiedLogs = true
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            copiedLogs = false
+                        }
+                    }
+
+                    Button("清空", role: .destructive) {
+                        ble.clearLogs()
+                    }
+                }
             }
         }
     }

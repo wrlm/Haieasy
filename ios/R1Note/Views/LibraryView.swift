@@ -5,40 +5,55 @@ struct LibraryView: View {
 
     @State private var itemToRename: LocalRecordingItem?
     @State private var renameText: String = ""
+    @State private var searchText: String = ""
+
+    private var filteredRecordings: [LocalRecordingItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return audio.localRecordings }
+        return audio.localRecordings.filter { item in
+            let friendly = R1DisplayName.friendlyLocalTitle(from: item.name)
+            return item.name.localizedCaseInsensitiveContains(q)
+                || friendly.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private var totalBytes: Int64 {
+        audio.localRecordings.reduce(0) { $0 + $1.sizeBytes }
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let err = audio.playerError {
-                    Text(err)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .padding(.horizontal)
-                        .padding(.top, 8)
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(err)
+                            .font(.footnote)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.red.opacity(0.1))
                 }
 
-                List {
-                    if audio.localRecordings.isEmpty {
+                if audio.localRecordings.isEmpty {
+                    emptyStateView
+                } else {
+                    List {
                         Section {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("暂无已保存的本地录音")
-                                    .font(.headline)
-                                Text("在「录音卡」页签导出录音后，音频会以 MP3 格式直接保存在手机本地，断开蓝牙也可以随时播放、倍速回听或转发到微信/文件 App。")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 8)
-                        }
-                    } else {
-                        Section {
-                            ForEach(audio.localRecordings) { item in
+                            ForEach(filteredRecordings) { item in
                                 recordingRow(item)
                             }
                         } header: {
-                            Text("本地已保存 (\(audio.localRecordings.count))")
-                        } footer: {
-                            Text("录音同样可以在 iPhone 自带的「文件」App →「我的 iPhone」→「R1Note」→「Recordings」中找到。")
+                            Text("共 \(audio.localRecordings.count) 条 · \(R1Formatters.formatBytes(totalBytes))")
+                                .textCase(nil)
                         }
+                    }
+                    .listStyle(.insetGrouped)
+                    .refreshable {
+                        audio.reloadRecordings()
                     }
                 }
 
@@ -46,7 +61,9 @@ struct LibraryView: View {
                     MiniPlayerBar()
                 }
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("本地录音")
+            .searchable(text: $searchText, prompt: "搜索录音")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -60,7 +77,7 @@ struct LibraryView: View {
                 get: { itemToRename != nil },
                 set: { if !$0 { itemToRename = nil } }
             )) {
-                TextField("新文件名（不含后缀）", text: $renameText)
+                TextField("输入新名称", text: $renameText)
                 Button("保存") {
                     if let target = itemToRename {
                         _ = audio.renameLocalRecording(target, newNameWithoutExt: renameText)
@@ -71,29 +88,56 @@ struct LibraryView: View {
         }
     }
 
+    private var emptyStateView: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: "waveform.circle")
+                .font(.system(size: 52))
+                .foregroundStyle(.secondary.opacity(0.6))
+            Text("暂无本地录音")
+                .font(.headline)
+            Text("在「R1 录音卡」页面导出录音后，即可离线播放或转发。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 36)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private func recordingRow(_ item: LocalRecordingItem) -> some View {
         let isCurrent = audio.isCurrentItem(item.url)
         let isThisPlaying = isCurrent && audio.isPlaying
+        let displayTitle = R1DisplayName.friendlyLocalTitle(from: item.name)
 
         return HStack(spacing: 12) {
             Button {
                 audio.togglePlay(item)
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: isThisPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(isCurrent ? .blue : .accentColor)
+                    ZStack {
+                        Circle()
+                            .fill(isThisPlaying ? Color.orange.opacity(0.16) : (isCurrent ? Color.blue.opacity(0.18) : Color.blue.opacity(0.1)))
+                            .frame(width: 38, height: 38)
+                        Image(systemName: isThisPlaying ? "pause.fill" : "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isThisPlaying ? .orange : .blue)
+                            .offset(x: isThisPlaying ? 0 : 1)
+                    }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.name)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(displayTitle)
                             .font(.body.weight(isCurrent ? .semibold : .regular))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        HStack(spacing: 8) {
-                            Text(R1Formatters.formatBytes(item.sizeBytes))
+
+                        HStack(spacing: 6) {
                             if item.durationSeconds > 0 {
-                                Text("· \(AudioPlayerManager.formatDuration(item.durationSeconds))")
+                                Text(AudioPlayerManager.formatDuration(item.durationSeconds))
+                                Text("·")
                             }
+                            Text(R1Formatters.formatBytes(item.sizeBytes))
                             if isThisPlaying {
                                 Text("· 播放中")
                                     .foregroundStyle(.blue)
@@ -114,11 +158,35 @@ struct LibraryView: View {
             Spacer(minLength: 8)
 
             ShareLink(item: item.url) {
-                Label("导出", systemImage: "square.and.arrow.up")
-                    .font(.caption.weight(.medium))
+                Image(systemName: "square.and.arrow.up")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.blue)
+                    .frame(width: 34, height: 34)
+                    .background(Color.blue.opacity(0.1), in: Circle())
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.borderless)
+            .accessibilityLabel("导出分享")
+        }
+        .padding(.vertical, 3)
+        .contextMenu {
+            Button {
+                audio.togglePlay(item)
+            } label: {
+                Label(isThisPlaying ? "暂停" : "播放", systemImage: isThisPlaying ? "pause.fill" : "play.fill")
+            }
+
+            Button {
+                renameText = item.url.deletingPathExtension().lastPathComponent
+                itemToRename = item
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+
+            Button(role: .destructive) {
+                audio.deleteLocalRecording(item)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
@@ -138,40 +206,52 @@ struct LibraryView: View {
     }
 }
 
+// MARK: - 悬浮毛玻璃播放控制卡片
+
 struct MiniPlayerBar: View {
     @EnvironmentObject private var audio: AudioPlayerManager
 
     var body: some View {
-        VStack(spacing: 8) {
-            Divider()
-            VStack(spacing: 6) {
-                HStack(spacing: 8) {
-                    Text(audio.currentPlayingURL?.lastPathComponent ?? "")
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Spacer()
-                    Button {
-                        audio.cyclePlaybackRate()
-                    } label: {
-                        Text(String(format: "%.2gx", audio.playbackRate))
-                            .font(.caption.monospacedDigit().bold())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.secondary.opacity(0.15), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+        let title = R1DisplayName.friendlyLocalTitle(from: audio.currentPlayingURL?.lastPathComponent ?? "")
 
-                    Button {
-                        audio.stopPlayback()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("停止播放")
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: audio.isPlaying ? "waveform" : "waveform.slash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(audio.isPlaying ? .blue : .secondary)
+
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+
+                Spacer()
+
+                Button {
+                    audio.cyclePlaybackRate()
+                } label: {
+                    Text(String(format: "%.2gx", audio.playbackRate))
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .foregroundStyle(.primary)
                 }
+                .buttonStyle(.plain)
 
+                Button {
+                    audio.stopPlayback()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(Color.primary.opacity(0.06), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭播放器")
+            }
+
+            VStack(spacing: 4) {
                 Slider(
                     value: Binding(
                         get: { min(audio.currentTime, max(0.1, audio.duration)) },
@@ -179,51 +259,65 @@ struct MiniPlayerBar: View {
                     ),
                     in: 0...max(0.1, audio.duration)
                 )
+                .tint(.blue)
 
                 HStack {
                     Text(AudioPlayerManager.formatDuration(audio.currentTime))
                     Spacer()
-                    HStack(spacing: 24) {
-                        Button {
-                            audio.seek(to: audio.currentTime - 10)
-                        } label: {
-                            Image(systemName: "gobackward.10")
-                                .font(.title3)
-                                .frame(width: 36, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            audio.toggleCurrentPlayback()
-                        } label: {
-                            Image(systemName: audio.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                .font(.title)
-                                .foregroundStyle(.blue)
-                                .frame(width: 44, height: 36)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            audio.seek(to: audio.currentTime + 10)
-                        } label: {
-                            Image(systemName: "goforward.10")
-                                .font(.title3)
-                                .frame(width: 36, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Spacer()
                     Text(AudioPlayerManager.formatDuration(audio.duration))
                 }
-                .font(.caption.monospacedDigit())
+                .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
+
+            HStack(spacing: 34) {
+                Button {
+                    audio.seek(to: audio.currentTime - 10)
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
+                        .frame(width: 40, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    audio.toggleCurrentPlayback()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Color.blue)
+                            .frame(width: 44, height: 44)
+                        Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(.white)
+                            .offset(x: audio.isPlaying ? 0 : 1.5)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    audio.seek(to: audio.currentTime + 10)
+                } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
+                        .frame(width: 40, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+        )
+        .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 }
