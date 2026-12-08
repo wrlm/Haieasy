@@ -24,28 +24,34 @@ struct DeviceView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                statusHeaderSection
+            VStack(spacing: 0) {
+                List {
+                    statusHeaderSection
 
-                if let banner = wifi.statusBanner ?? ble.statusBanner {
-                    Section {
-                        Text(banner)
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
+                    if let banner = wifi.statusBanner ?? ble.statusBanner {
+                        Section {
+                            Text(banner)
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+
+                    wifiHotspotSection
+
+                    if ble.isReady {
+                        deviceMetricsSection
+                        remoteControlsSection
+                    }
+
+                    if ble.isReady || wifi.isAuthenticated {
+                        remoteFilesSection
+                    } else {
+                        scanDiscoverySection
                     }
                 }
 
-                wifiHotspotSection
-
-                if ble.isReady {
-                    deviceMetricsSection
-                    remoteControlsSection
-                }
-
-                if ble.isReady || wifi.isAuthenticated {
-                    remoteFilesSection
-                } else {
-                    scanDiscoverySection
+                if audio.currentPlayingURL != nil {
+                    MiniPlayerBar()
                 }
             }
             .navigationTitle("恒智易 R1")
@@ -301,7 +307,7 @@ struct DeviceView: View {
 
             if let space = ble.storageSpace {
                 LabeledContent("存储空间") {
-                    Text("\(R1Formatters.formatBytes(Int64(space.usedBytes))) / \(R1Formatters.formatBytes(Int64(space.totalBytes)))")
+                    Text("\(R1Formatters.formatBytes(space.usedBytes)) / \(R1Formatters.formatBytes(space.totalBytes))")
                         .monospacedDigit()
                 }
             }
@@ -432,32 +438,66 @@ struct DeviceView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(files) { file in
-                    HStack {
+                    let localItem = audio.localRecording(for: file)
+                    let isThisPlaying = localItem.map { audio.isCurrentItem($0.url) && audio.isPlaying } ?? false
+
+                    HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(file.displayTitle)
                                 .font(.body.weight(.medium))
-                            Text("\(R1Formatters.formatBytes(Int64(file.fileSize))) · ID \(file.sessionId)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text("\(R1Formatters.formatBytes(Int64(file.fileSize))) · ID \(file.sessionId)")
+                                if localItem != nil {
+                                    Text("· 已导出")
+                                        .foregroundStyle(.green)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
                         }
 
-                        Spacer()
+                        Spacer(minLength: 4)
+
+                        Button {
+                            if let localItem {
+                                audio.togglePlay(localItem)
+                            } else {
+                                Task {
+                                    let saved = wifi.isAuthenticated
+                                        ? await wifi.downloadFile(file)
+                                        : await ble.downloadFile(file)
+                                    if let saved {
+                                        audio.reloadRecordings()
+                                        audio.startPlayback(url: saved)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label(isThisPlaying ? "暂停" : "播放", systemImage: isThisPlaying ? "pause.fill" : "play.fill")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(isThisPlaying ? .orange : .blue)
+                        .disabled(localItem == nil && dlSid != nil)
 
                         Button {
                             Task {
                                 let saved = wifi.isAuthenticated
                                     ? await wifi.downloadFile(file)
                                     : await ble.downloadFile(file)
-                                if let saved {
+                                if saved != nil {
                                     audio.reloadRecordings()
-                                    audio.startPlayback(url: saved)
                                 }
                             }
                         } label: {
-                            Label(wifi.isAuthenticated ? "Wi-Fi 导出" : "导出播放", systemImage: "arrow.down.circle.fill")
+                            Label(wifi.isAuthenticated ? "Wi-Fi导出" : "导出", systemImage: "arrow.down.circle")
+                                .font(.caption.weight(.medium))
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.small)
                         .disabled(dlSid != nil)
                     }
                     .swipeActions(edge: .trailing) {

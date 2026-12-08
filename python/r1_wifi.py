@@ -1,13 +1,13 @@
 """HaiEasy AI Note / R1 Wi-Fi 热点高速传输 WebSocket 服务端（纯 Python 标准库实现）。
 
-工作原理（来自官方 APK WifiAgent / SmartVoxWifiConnector 逆向）：
+工作原理（官方 APK 逆向 + 物理 R1 硬件实机验证）：
 1. 蓝牙下发 WIFI_OPEN (01 0A 00) 后，录音卡开启热点：
    - SSID: Haieasy AI Note <deviceName 末4位>
    - 密码: <deviceName 末8位>
 2. 电脑/手机连入该热点后，本端监听 TCP 8081 端口的 WebSocket Server；
-3. 录音卡作为 WebSocket Client 主动连入本机 TCP 8081，发送 cmder=2；
-4. 本端回复 cmder=2 {"token":"<16位token>","stamp":<秒>}，设备回复 cmder=1 握手成功；
-5. 通过 cmder=11 拉列表、cmder=12 请求完整文件并用 cmder=13 接收数据分片（比 BLE 快一个数量级）。
+3. 录音卡作为 WebSocket Client 主动连入本机 TCP 8081，发送 cmder=2 {"token":""}；
+4. 本端回复 cmder=2 {"token":"<16位token>","stamp":<秒>}，实机回复 cmder=2 {"Status":1}（部分版本为 cmder=1）即握手成功；
+5. 空闲保活期间设备会发文本心跳 "client ping"（回复 "server pong"），业务通过 cmder=11 拉列表、cmder=12/13 高速下载 MP3。
 """
 from __future__ import annotations
 
@@ -116,6 +116,7 @@ class R1WifiServer:
         self._stop_waiter: Optional[asyncio.Future] = None
         self._dl_session: Optional[dict] = None
         self._dl_done_event = asyncio.Event()
+        self._last_auth_sent: float = 0.0
 
     def token16_str(self) -> str:
         return make_token16(self.raw_token, direct_token=self.direct_token).rstrip(b"\x00").decode("utf-8", "replace")
@@ -141,6 +142,7 @@ class R1WifiServer:
                 pass
         self.writer = None
         self.authenticated = False
+        self._last_auth_sent = 0.0
         self._auth_event.clear()
         if self.server:
             self.server.close()
@@ -206,6 +208,7 @@ class R1WifiServer:
         self.writer = writer
         self.peer_addr = peer_str
         self.authenticated = False
+        self._last_auth_sent = 0.0
         self._auth_event.clear()
         self.log_cb(f"[Wi-Fi] 设备已连入 WebSocket: {peer_str}，等待设备发起 cmder=2 握手...")
         self.status_cb(True, False, peer_str)
@@ -225,7 +228,7 @@ class R1WifiServer:
                     continue
                 if opcode in (0x1, 0x2):
                     if fin:
-                        await self._on_message(payload)
+                        await self._on_message(opcode, payload)
                     else:
                         frag_opcode = opcode
                         frag_buf = bytearray(payload)
@@ -233,9 +236,10 @@ class R1WifiServer:
                     frag_buf += payload
                     if fin:
                         full = bytes(frag_buf)
+                        op = frag_opcode
                         frag_opcode = 0
                         frag_buf.clear()
-                        await self._on_message(full)
+                        await self._on_message(op, full)
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
             pass
         finally:
@@ -250,13 +254,52 @@ class R1WifiServer:
             except Exception:
                 pass
 
-    async def _on_message(self, raw: bytes):
+    @staticmethod
+    def _json_int(js: Optional[dict], key: str, default: Optional[int] = None) -> Optional[int]:
+        if not isinstance(js, dict):
+            return default
+        if key in js and js[key] is not None:
+            try:
+                return int(js[key])
+            except (TypeError, ValueError):
+                return default
+        lower = key.lower()
+        for k, v in js.items():
+            if isinstance(k, str) and k.lower() == lower and v is not None:
+                try:
+                    return int(v)
+                except (TypeError, ValueError):
+                    return default
+        return default
+
+    async def _on_message(self, opcode: int, raw: bytes):
+        # 实机固件会发送纯文本心跳 "client ping"
+        if opcode == 0x1 or raw == b"client ping":
+            text = raw.decode("utf-8", "replace")
+            if "ping" in text.lower() and self.writer:
+                self.writer.write(_ws_encode_frame(0x1, b"server pong"))
+                await self.writer.drain()
+            return
+
         parsed = unpack_wifi_frame(raw)
         if not parsed:
             return
         _ver, cmder, js, bin_data = parsed
 
         if cmder == 2:
+            auth_status = self._json_int(js, "status")
+            if auth_status is not None:
+                if not self.authenticated:
+                    self.authenticated = True
+                    self._auth_event.set()
+                    self.status_cb(self.server is not None, True, self.peer_addr)
+                    self.log_cb(f"[Wi-Fi] <- 收到 cmder=2 鉴权结果 Status={auth_status}，握手成功！")
+                return
+
+            now = time.monotonic()
+            if now - self._last_auth_sent < 1.5:
+                return
+            self._last_auth_sent = now
             tok = self.token16_str()
             self.log_cb("[Wi-Fi] <- 收到 cmder=2，回复本地 Token 完成认证...")
             await self._send_vo(2, {"token": tok, "stamp": int(time.time())})
@@ -281,13 +324,13 @@ class R1WifiServer:
                 sid, size, attr = struct.unpack_from("<iIH", bin_data, off)
                 items.append(RemoteFile(session_id=sid, file_size=size, attr=attr))
                 off += 10
-            count = int((js or {}).get("count", len(items)))
-            offset = int((js or {}).get("offset", 0))
+            count = self._json_int(js, "count", len(items)) or len(items)
+            offset = self._json_int(js, "offset", 0) or 0
             if self._list_waiter and not self._list_waiter.done():
                 self._list_waiter.set_result((count, offset, items))
 
         elif cmder == 12:
-            st = int((js or {}).get("status", 0))
+            st = self._json_int(js, "status", 0) or 0
             if st != 0 and self._dl_session:
                 self._dl_session["error"] = f"设备返回异常状态 status={st}"
                 self._dl_done_event.set()
@@ -296,10 +339,10 @@ class R1WifiServer:
             dl = self._dl_session
             if not dl or not js:
                 return
-            sid = int(js.get("session", -1))
-            off = int(js.get("offset", -1))
-            ln = int(js.get("length", len(bin_data)))
-            if sid != dl["session_id"] or off < 0:
+            sid = self._json_int(js, "session", -1)
+            off = self._json_int(js, "offset", -1)
+            ln = self._json_int(js, "length", len(bin_data)) or len(bin_data)
+            if sid != dl["session_id"] or off is None or off < 0:
                 return
             total = dl["size"]
             chunk = bin_data[:ln] if ln <= len(bin_data) else bin_data
@@ -319,7 +362,7 @@ class R1WifiServer:
                     self._dl_done_event.set()
 
         elif cmder == 14:
-            st = int((js or {}).get("status", -1))
+            st = self._json_int(js, "status", -1)
             if self._del_waiter and not self._del_waiter.done():
                 self._del_waiter.set_result(st == 0)
 

@@ -337,7 +337,9 @@ def format_size(n: int) -> str:
         return f"{n} B"
     if n < 1024 * 1024:
         return f"{n / 1024:.1f} KB"
-    return f"{n / (1024 * 1024):.2f} MB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.2f} MB"
+    return f"{n / (1024 * 1024 * 1024):.2f} GB"
 
 
 def load_token_config(token_path: Path) -> dict:
@@ -480,10 +482,14 @@ class R1Session:
         return None
 
     async def get_space(self) -> Optional[tuple[int, int]]:
+        """查询设备存储容量，返回 (total_bytes, free_bytes)。
+
+        实机验证：固件 SYSTEM_SPACE 返回的两个 uint32_le 单位为 KB（64GB 设备约 61,079,552 KB ≈ 58.25 GB）。
+        """
         for cmd, raw in await self.send(build_space_query(), want_cmd=6, timeout=2.5):
             if cmd == 6 and len(raw) >= 11:
-                total, free = struct.unpack_from("<II", raw, 3)
-                return total, free
+                total_kb, free_kb = struct.unpack_from("<II", raw, 3)
+                return total_kb * 1024, free_kb * 1024
         return None
 
     async def set_usb_mode(self, enable: bool) -> Optional[tuple[int, int, int]]:

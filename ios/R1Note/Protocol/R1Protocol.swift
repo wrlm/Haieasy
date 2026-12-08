@@ -20,9 +20,13 @@ struct R1HandshakeResult: Equatable {
 }
 
 struct R1StorageSpace: Equatable {
-    let totalBytes: UInt32
-    let freeBytes: UInt32
-    var usedBytes: UInt32 {
+    /// 固件 SYSTEM_SPACE 返回的两个 UInt32 单位为 KB（64GB 设备约 61,079,552 KB ≈ 58.25 GB）
+    let totalKB: UInt32
+    let freeKB: UInt32
+
+    var totalBytes: Int64 { Int64(totalKB) * 1024 }
+    var freeBytes: Int64 { Int64(freeKB) * 1024 }
+    var usedBytes: Int64 {
         totalBytes >= freeBytes ? (totalBytes - freeBytes) : 0
     }
 }
@@ -336,9 +340,9 @@ enum R1Protocol {
 
     static func parseSystemSpace(_ payload: Data) -> R1StorageSpace? {
         guard payload.count >= 8 else { return nil }
-        let total = readUInt32LE(payload, at: 0)
-        let free = readUInt32LE(payload, at: 4)
-        return R1StorageSpace(totalBytes: total, freeBytes: free)
+        let totalKB = readUInt32LE(payload, at: 0)
+        let freeKB = readUInt32LE(payload, at: 4)
+        return R1StorageSpace(totalKB: totalKB, freeKB: freeKB)
     }
 
     static func parseEnableUSB(_ payload: Data) -> R1USBStatus? {
@@ -494,12 +498,17 @@ enum R1Formatters {
     }()
 
     static func formatBytes(_ count: Int64) -> String {
+        let kb: Double = 1024.0
+        let mb: Double = 1024.0 * 1024.0
+        let gb: Double = 1024.0 * 1024.0 * 1024.0
         if count < 1024 {
             return "\(count) B"
         } else if count < 1024 * 1024 {
-            return String(format: "%.1f KB", Double(count) / 1024.0)
+            return String(format: "%.1f KB", Double(count) / kb)
+        } else if count < 1024 * 1024 * 1024 {
+            return String(format: "%.2f MB", Double(count) / mb)
         } else {
-            return String(format: "%.2f MB", Double(count) / (1024.0 * 1024.0))
+            return String(format: "%.2f GB", Double(count) / gb)
         }
     }
 }

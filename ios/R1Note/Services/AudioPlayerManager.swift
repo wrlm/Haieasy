@@ -32,11 +32,17 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
 
     static var recordingsDirectory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
         let dir = docs.appendingPathComponent("Recordings", isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         return dir
+    }
+
+    static func normalizedURL(_ url: URL) -> URL {
+        url.standardizedFileURL.resolvingSymlinksInPath()
     }
 
     static func saveRecordingData(_ data: Data, suggestedBaseName: String) throws -> URL {
@@ -49,7 +55,7 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
             suffix += 1
         }
         try data.write(to: target, options: .atomic)
-        return target
+        return normalizedURL(target)
     }
 
     func reloadRecordings() {
@@ -69,7 +75,8 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
             return ext == "mp3" || ext == "avo" || ext == "m4a" || ext == "wav"
         }
 
-        var items: [LocalRecordingItem] = audioURLs.compactMap { url in
+        var items: [LocalRecordingItem] = audioURLs.compactMap { rawURL in
+            let url = Self.normalizedURL(rawURL)
             let res = try? url.resourceValues(forKeys: keys)
             let size = Int64(res?.fileSize ?? 0)
             let mod = res?.contentModificationDate ?? Date.distantPast
@@ -100,25 +107,63 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         }
     }
 
-    func togglePlay(_ item: LocalRecordingItem) {
-        if currentPlayingURL == item.url, let player {
-            if player.isPlaying {
+    func isCurrentItem(_ url: URL) -> Bool {
+        guard let currentPlayingURL else { return false }
+        return Self.normalizedURL(currentPlayingURL).path == Self.normalizedURL(url).path
+    }
+
+    func localRecording(for remoteFile: R1RemoteFile) -> LocalRecordingItem? {
+        let prefix = remoteFile.suggestedFilenameBase
+        return localRecordings.first { item in
+            let base = item.url.deletingPathExtension().lastPathComponent
+            return base == prefix || base.hasPrefix("\(prefix)_")
+        }
+    }
+
+    func toggleCurrentPlayback() {
+        guard let currentURL = currentPlayingURL else { return }
+        if let player {
+            if isPlaying || player.isPlaying {
                 player.pause()
                 isPlaying = false
                 stopTimer()
             } else {
+                do {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.playback, mode: .default)
+                    try session.setActive(true)
+                } catch {
+                    playerError = "音频会话激活失败：\(error.localizedDescription)"
+                }
                 player.enableRate = true
                 player.rate = playbackRate
-                player.play()
-                isPlaying = true
-                startTimer()
+                if player.play() {
+                    isPlaying = true
+                    startTimer()
+                } else {
+                    startPlayback(url: currentURL)
+                }
             }
-            return
+        } else {
+            startPlayback(url: currentURL)
         }
-        startPlayback(url: item.url)
     }
 
-    func startPlayback(url: URL) {
+    func togglePlay(_ item: LocalRecordingItem) {
+        togglePlay(url: item.url)
+    }
+
+    func togglePlay(url rawURL: URL) {
+        let normalized = Self.normalizedURL(rawURL)
+        if isCurrentItem(normalized), player != nil {
+            toggleCurrentPlayback()
+            return
+        }
+        startPlayback(url: normalized)
+    }
+
+    func startPlayback(url rawURL: URL) {
+        let url = Self.normalizedURL(rawURL)
         stopPlayback()
         playerError = nil
         do {
@@ -173,7 +218,7 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     }
 
     func deleteLocalRecording(_ item: LocalRecordingItem) {
-        if currentPlayingURL == item.url {
+        if isCurrentItem(item.url) {
             stopPlayback()
         }
         try? FileManager.default.removeItem(at: item.url)
@@ -187,11 +232,11 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         guard !cleaned.isEmpty else { return false }
 
         let ext = item.url.pathExtension
-        let newURL = item.url.deletingLastPathComponent().appendingPathComponent("\(cleaned).\(ext)")
-        if newURL == item.url { return true }
+        let newURL = Self.normalizedURL(item.url.deletingLastPathComponent().appendingPathComponent("\(cleaned).\(ext)"))
+        if newURL.path == Self.normalizedURL(item.url).path { return true }
         guard !FileManager.default.fileExists(atPath: newURL.path) else { return false }
 
-        let wasPlaying = (currentPlayingURL == item.url)
+        let wasPlaying = isCurrentItem(item.url)
         let savedPos = currentTime
         if wasPlaying { stopPlayback() }
 

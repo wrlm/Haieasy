@@ -43,7 +43,7 @@ struct LibraryView: View {
                 }
 
                 if audio.currentPlayingURL != nil {
-                    miniPlayerBar
+                    MiniPlayerBar()
                 }
             }
             .navigationTitle("本地录音")
@@ -72,40 +72,53 @@ struct LibraryView: View {
     }
 
     private func recordingRow(_ item: LocalRecordingItem) -> some View {
-        let isCurrent = (audio.currentPlayingURL == item.url)
+        let isCurrent = audio.isCurrentItem(item.url)
+        let isThisPlaying = isCurrent && audio.isPlaying
 
         return HStack(spacing: 12) {
             Button {
                 audio.togglePlay(item)
             } label: {
-                Image(systemName: (isCurrent && audio.isPlaying) ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(isCurrent ? .blue : .accentColor)
-            }
-            .buttonStyle(.plain)
+                HStack(spacing: 12) {
+                    Image(systemName: isThisPlaying ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(isCurrent ? .blue : .accentColor)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.name)
-                    .font(.body.weight(isCurrent ? .semibold : .regular))
-                    .lineLimit(1)
-                HStack(spacing: 8) {
-                    Text(R1Formatters.formatBytes(item.sizeBytes))
-                    if item.durationSeconds > 0 {
-                        Text("· \(AudioPlayerManager.formatDuration(item.durationSeconds))")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.name)
+                            .font(.body.weight(isCurrent ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 8) {
+                            Text(R1Formatters.formatBytes(item.sizeBytes))
+                            if item.durationSeconds > 0 {
+                                Text("· \(AudioPlayerManager.formatDuration(item.durationSeconds))")
+                            }
+                            if isThisPlaying {
+                                Text("· 播放中")
+                                    .foregroundStyle(.blue)
+                            } else if isCurrent {
+                                Text("· 已暂停")
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                     }
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
 
-            Spacer()
+            Spacer(minLength: 8)
 
             ShareLink(item: item.url) {
-                Image(systemName: "square.and.arrow.up")
-                    .padding(6)
+                Label("导出", systemImage: "square.and.arrow.up")
+                    .font(.caption.weight(.medium))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
@@ -123,12 +136,16 @@ struct LibraryView: View {
             .tint(.orange)
         }
     }
+}
 
-    private var miniPlayerBar: some View {
+struct MiniPlayerBar: View {
+    @EnvironmentObject private var audio: AudioPlayerManager
+
+    var body: some View {
         VStack(spacing: 8) {
             Divider()
             VStack(spacing: 6) {
-                HStack {
+                HStack(spacing: 8) {
                     Text(audio.currentPlayingURL?.lastPathComponent ?? "")
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
@@ -142,11 +159,22 @@ struct LibraryView: View {
                             .padding(.vertical, 3)
                             .background(Color.secondary.opacity(0.15), in: Capsule())
                     }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        audio.stopPlayback()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("停止播放")
                 }
 
                 Slider(
                     value: Binding(
-                        get: { audio.currentTime },
+                        get: { min(audio.currentTime, max(0.1, audio.duration)) },
                         set: { audio.seek(to: $0) }
                     ),
                     in: 0...max(0.1, audio.duration)
@@ -161,23 +189,31 @@ struct LibraryView: View {
                         } label: {
                             Image(systemName: "gobackward.10")
                                 .font(.title3)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
 
                         Button {
-                            if let cur = audio.localRecordings.first(where: { $0.url == audio.currentPlayingURL }) {
-                                audio.togglePlay(cur)
-                            }
+                            audio.toggleCurrentPlayback()
                         } label: {
-                            Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.title2)
+                            Image(systemName: audio.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                .font(.title)
+                                .foregroundStyle(.blue)
+                                .frame(width: 44, height: 36)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
 
                         Button {
                             audio.seek(to: audio.currentTime + 10)
                         } label: {
                             Image(systemName: "goforward.10")
                                 .font(.title3)
+                                .frame(width: 36, height: 32)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
                     Spacer()
                     Text(AudioPlayerManager.formatDuration(audio.duration))

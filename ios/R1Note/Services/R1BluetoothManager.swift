@@ -321,7 +321,9 @@ final class R1BluetoothManager: NSObject, ObservableObject {
         }
 
         let battStr = batteryPercent.map { "\($0)%" } ?? "未知"
-        let spaceStr = storageSpace.map { "\(R1Formatters.formatBytes(Int64($0.usedBytes))) / \(R1Formatters.formatBytes(Int64($0.totalBytes)))" } ?? "未知"
+        let spaceStr = storageSpace.map {
+            "\(R1Formatters.formatBytes($0.usedBytes)) / \(R1Formatters.formatBytes($0.totalBytes)) (raw free=\($0.freeKB) KB, total=\($0.totalKB) KB)"
+        } ?? "未知"
         log("设备状态：电量 \(battStr)，存储 \(spaceStr)")
     }
 

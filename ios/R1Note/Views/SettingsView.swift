@@ -1,8 +1,10 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var ble: R1BluetoothManager
     @State private var showUnbindAlert = false
+    @State private var copiedLogs = false
 
     var body: some View {
         NavigationStack {
@@ -75,6 +77,17 @@ struct SettingsView: View {
                         Text("通信日志")
                         Spacer()
                         if !ble.logs.isEmpty {
+                            Button(copiedLogs ? "已复制" : "复制") {
+                                let text = ble.logs.map { "\($0.time) \($0.message)" }.joined(separator: "\n")
+                                UIPasteboard.general.string = text
+                                copiedLogs = true
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                    copiedLogs = false
+                                }
+                            }
+                            .font(.caption)
+
                             Button("清空") { ble.clearLogs() }
                                 .font(.caption)
                         }

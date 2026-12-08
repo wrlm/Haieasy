@@ -10,12 +10,13 @@
    - 写特征 `00002bb1-...` 全程采用 `.withoutResponse`；
    - 两段式握手，动态从第 1 步 `SSN` 计算 `productCode`；
    - 默认不自动触发 `UNBIND`，避免误清设备闪存内旧录音（仅在「设置」页提供带二次警告的手动排障开关）。
-2. **BLE + Wi-Fi 热点双通道同步（兼容免费 Apple ID）**：
+2. **BLE + Wi-Fi 热点双通道同步（实机验证通过，兼容免费 Apple ID）**：
    - **BLE 常规通道**：按 `9000B` 分片 + 字节覆盖位图稳定导出；
-   - **Wi-Fi 热点高速传输**：基于系统 `Network.framework`（`NWListener` + `NWProtocolWebSocket`）在本地监听 `TCP 8081`，无需申请 `NEHotspotConfiguration` 付费权限；在「设备」页一键发送 `WIFI_OPEN` 并复制热点密码后，前往 iPhone **「设置」→「无线局域网」** 连上录音卡热点即可高速传输，传完支持一键关闭热点恢复蓝牙。
-3. **原生 MP3 下载与播放**：
-   - 实机验证 R1 导出流本质就是标准 MP3，`AVAudioPlayer` 原生直播、支持进度拖动与 `1.0x / 1.25x / 1.5x / 2.0x` 倍速；
-   - 支持系统 `ShareLink` 分享到微信/隔空投送，并开启 `UIFileSharingEnabled`（可在 iPhone 自带 **「文件」→「我的 iPhone」→「R1Note」→「Recordings」** 中直接访问）。
+   - **Wi-Fi 热点高速传输**：基于系统 `Network.framework`（`NWListener` + `NWProtocolWebSocket`）在本地监听 `TCP 8081`，已适配实机 `cmder=2 {"Status":1}` 鉴权与 `"client ping"` 文本心跳；由于 Apple 限制自动加入热点的 `NEHotspotConfiguration` 仅付费开发者账号可用，本 App 在免费个人 Apple ID 下采用一键开热点 + 自动复制密码方案（首次连过热点后 iOS 会记住密码，之后从控制中心长按 Wi-Fi 1 秒即可切入）。
+3. **原生 MP3 下载与播放（播放与导出独立操作）**：
+   - 实机验证 R1 导出流本质就是标准 MP3，`AVAudioPlayer` 原生直播、支持进度拖动、快进/快退 10 秒与 `1.0x / 1.25x / 1.5x / 2.0x` 倍速；
+   - 设备页与本地库均将 **播放/暂停** 与 **导出/分享** 独立分离，导出不强制自动播放；
+   - 支持系统 `ShareLink` 分享到微信/隔空投送，并开启 `UIFileSharingEnabled`（可在 iPhone 自带 **「文件」→「我的 iPhone」→「R1Note」→「Recordings」** 中直接访问），附带原生 App 图标与一键复制日志功能。
 
 ---
 

@@ -48,6 +48,10 @@ final class R1WifiServerManager: ObservableObject {
     }
     private var activeDownload: ActiveDownload?
     private var downloadCancelled = false
+    private var pendingMessageBuffer = Data()
+    private var lastAuthSentAt: Date?
+    private var authReplyCount: Int = 0
+    private var loggedFirstChunkForCurrentDownload = false
 
     func startListening(rawToken: String, directToken: Bool) {
         currentRawToken = rawToken
@@ -62,6 +66,7 @@ final class R1WifiServerManager: ObservableObject {
         do {
             let wsOptions = NWProtocolWebSocket.Options()
             wsOptions.autoReplyPing = true
+            wsOptions.maximumMessageSize = 4 * 1024 * 1024
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
             params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
@@ -201,6 +206,7 @@ final class R1WifiServerManager: ObservableObject {
         let total = Int(file.fileSize)
         downloadCancelled = false
         lastDownloadCancelled = false
+        loggedFirstChunkForCurrentDownload = false
         downloadingSessionId = file.sessionId
         downloadBytesReceived = 0
         downloadBytesTotal = total
@@ -356,6 +362,9 @@ final class R1WifiServerManager: ObservableObject {
         activeConnection = conn
         isAuthenticated = false
         isClientConnected = false
+        pendingMessageBuffer.removeAll(keepingCapacity: false)
+        lastAuthSentAt = nil
+        authReplyCount = 0
         peerDescription = "\(conn.endpoint)"
 
         conn.stateUpdateHandler = { [weak self] state in
@@ -396,7 +405,7 @@ final class R1WifiServerManager: ObservableObject {
     }
 
     private func receiveNextMessage(on conn: NWConnection) {
-        conn.receiveMessage { [weak self] content, context, _isComplete, error in
+        conn.receiveMessage { [weak self] content, context, isComplete, error in
             let dataCopy = content
             let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
             let errText = error?.localizedDescription
@@ -407,11 +416,17 @@ final class R1WifiServerManager: ObservableObject {
                     return
                 }
                 if let opcode = wsMeta?.opcode, opcode == .close {
+                    self.onLog?("[Wi-Fi] <- 收到 WebSocket Close 帧", .warning)
                     conn.cancel()
                     return
                 }
                 if let dataCopy, !dataCopy.isEmpty {
-                    self.handleIncomingFrame(dataCopy)
+                    self.pendingMessageBuffer.append(dataCopy)
+                }
+                if isComplete && !self.pendingMessageBuffer.isEmpty {
+                    let fullMsg = self.pendingMessageBuffer
+                    self.pendingMessageBuffer.removeAll(keepingCapacity: true)
+                    self.handleIncomingFrame(fullMsg, opcode: wsMeta?.opcode)
                 }
                 if self.activeConnection === conn {
                     self.receiveNextMessage(on: conn)
@@ -424,9 +439,42 @@ final class R1WifiServerManager: ObservableObject {
         guard let conn = activeConnection else { return }
         let jsonStr = jsonDict.flatMap { R1WifiFrame.encodeJSON($0) }
         let payload = R1WifiFrame.encode(cmder: cmder, jsonString: jsonStr, binData: binData)
+        if cmder != 3 {
+            let hexPreview = payload.prefix(48).map { String(format: "%02x", $0) }.joined(separator: " ")
+            onLog?("[Wi-Fi] -> tx cmder=\(cmder) len=\(payload.count) json=\(jsonStr ?? "nil") hex=[\(hexPreview)]", .info)
+        }
         let meta = NWProtocolWebSocket.Metadata(opcode: .binary)
         let ctx = NWConnection.ContentContext(identifier: "r1wifi", metadata: [meta])
+        conn.send(content: payload, contentContext: ctx, isComplete: true, completion: .contentProcessed { [weak self] err in
+            if let err {
+                Task { @MainActor [weak self] in
+                    self?.onLog?("[Wi-Fi] 发送失败 (cmder=\(cmder))：\(err.localizedDescription)", .error)
+                }
+            }
+        })
+    }
+
+    private func sendText(_ text: String) {
+        guard let conn = activeConnection else { return }
+        let payload = Data(text.utf8)
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let ctx = NWConnection.ContentContext(identifier: "r1wifi-text", metadata: [meta])
         conn.send(content: payload, contentContext: ctx, isComplete: true, completion: .idempotent)
+    }
+
+    private func jsonInt(_ dict: [String: Any]?, _ key: String) -> Int? {
+        guard let dict else { return nil }
+        if let n = dict[key] as? NSNumber { return n.intValue }
+        let lower = key.lowercased()
+        for (k, v) in dict where k.lowercased() == lower {
+            if let n = v as? NSNumber { return n.intValue }
+            if let s = v as? String, let i = Int(s) { return i }
+        }
+        return nil
+    }
+
+    private func jsonInt32(_ dict: [String: Any]?, _ key: String) -> Int32? {
+        jsonInt(dict, key).map { Int32($0) }
     }
 
     private func token16String() -> String {
@@ -435,16 +483,59 @@ final class R1WifiServerManager: ObservableObject {
         return String(decoding: trimmed, as: UTF8.self)
     }
 
-    private func handleIncomingFrame(_ raw: Data) {
-        guard let decoded = R1WifiFrame.decode(raw) else { return }
+    private func handleIncomingFrame(_ raw: Data, opcode: NWProtocolWebSocket.Opcode?) {
+        // 处理实机固件发来的文本心跳（例如 "client ping"）
+        if opcode == .text || raw == Data("client ping".utf8) {
+            let text = String(data: raw, encoding: .utf8) ?? ""
+            if text.lowercased().contains("ping") {
+                sendText("server pong")
+                return
+            }
+            onLog?("[Wi-Fi] <- 收到文本帧 op=\(String(describing: opcode)) txt=[\(text)]", .info)
+            return
+        }
+
+        guard let decoded = R1WifiFrame.decode(raw) else {
+            let hexPreview = raw.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
+            let textPreview = String(data: raw.prefix(120), encoding: .utf8) ?? ""
+            onLog?("[Wi-Fi] <- 无法解析帧 len=\(raw.count) op=\(String(describing: opcode)) hex=[\(hexPreview)] txt=[\(textPreview)]", .warning)
+            return
+        }
         let cmder = decoded.cmder
         let js = decoded.json
 
+        if cmder != 13 && cmder != 3 {
+            let hexPreview = raw.prefix(48).map { String(format: "%02x", $0) }.joined(separator: " ")
+            let jsonDesc = js.flatMap { R1WifiFrame.encodeJSON($0) } ?? "nil"
+            onLog?("[Wi-Fi] <- rx ver=\(decoded.version) cmder=\(cmder) len=\(raw.count) json=\(jsonDesc) bin=\(decoded.binData.count)B hex=[\(hexPreview)]", .info)
+        }
+
         switch cmder {
         case 2:
+            // 实机固件在鉴权后直接通过 cmder=2 返回 {"Status": 1}，而不是 cmder=1
+            if let authStatus = jsonInt(js, "status") {
+                if !isAuthenticated {
+                    isAuthenticated = true
+                    statusBanner = "Wi-Fi 高速通道已就绪！可直接高速导出 MP3 录音"
+                    onLog?("[Wi-Fi] <- 收到 cmder=2 鉴权结果 Status=\(authStatus)，尝试拉取文件列表...", .success)
+                    Task { await self.refreshFileList() }
+                }
+                return
+            }
+
+            // 设备发来 {"token":""} 请求鉴权
+            if let last = lastAuthSentAt, Date().timeIntervalSince(last) < 1.5 {
+                authReplyCount += 1
+                if authReplyCount <= 3 {
+                    onLog?("[Wi-Fi] 忽略 1.5s 内重复 cmder=2（防止死循环，已收到 \(authReplyCount + 1) 次）", .warning)
+                }
+                return
+            }
             let tok = token16String()
             let stamp = Int(Date().timeIntervalSince1970)
-            onLog?("[Wi-Fi] <- 收到 cmder=2，发送 Token 鉴权...", .info)
+            lastAuthSentAt = Date()
+            authReplyCount = 0
+            onLog?("[Wi-Fi] <- 收到 cmder=2，发送 Token 鉴权 (tokLen=\(tok.count))...", .info)
             sendFrame(cmder: 2, jsonDict: ["token": tok, "stamp": stamp])
 
         case 1:
@@ -463,27 +554,33 @@ final class R1WifiServerManager: ObservableObject {
             }
 
         case 11:
-            let count = (js?["count"] as? NSNumber)?.intValue ?? 0
+            let count = jsonInt(js, "count") ?? 0
             let items = R1WifiFrame.parseSessionItems(binData: decoded.binData)
+            onLog?("[Wi-Fi] <- 收到文件列表页：count=\(count), items=\(items.count)", .info)
             if let cont = listContinuation {
                 listContinuation = nil
                 cont.resume(returning: (count, items))
             }
 
         case 12:
-            let status = (js?["status"] as? NSNumber)?.intValue ?? 0
+            let status = jsonInt(js, "status") ?? 0
             if status != 0, let cont = activeDownload?.finishContinuation {
                 activeDownload?.finishContinuation = nil
                 cont.resume(throwing: NSError(domain: "R1Wifi", code: status, userInfo: [NSLocalizedDescriptionKey: "设备返回错误 status=\(status)"]))
             }
 
         case 13:
+            if !loggedFirstChunkForCurrentDownload {
+                loggedFirstChunkForCurrentDownload = true
+                let jsonDesc = js.flatMap { R1WifiFrame.encodeJSON($0) } ?? "nil"
+                onLog?("[Wi-Fi] <- 首片 cmder=13 json=\(jsonDesc) bin=\(decoded.binData.count)B", .info)
+            }
             guard var dl = activeDownload,
-                  let sid = (js?["session"] as? NSNumber)?.int32Value,
-                  let off = (js?["offset"] as? NSNumber)?.intValue,
+                  let sid = jsonInt32(js, "session"),
+                  let off = jsonInt(js, "offset"),
                   sid == dl.sessionId,
                   off >= 0 else { return }
-            let declaredLen = (js?["length"] as? NSNumber)?.intValue ?? decoded.binData.count
+            let declaredLen = jsonInt(js, "length") ?? decoded.binData.count
             let chunkLen = min(declaredLen, decoded.binData.count)
             let end = min(off + chunkLen, dl.totalSize)
             if off < end {
@@ -512,7 +609,7 @@ final class R1WifiServerManager: ObservableObject {
             }
 
         case 14:
-            let status = (js?["status"] as? NSNumber)?.intValue ?? -1
+            let status = jsonInt(js, "status") ?? -1
             if let cont = deleteContinuation {
                 deleteContinuation = nil
                 cont.resume(returning: status == 0)
