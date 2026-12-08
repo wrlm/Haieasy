@@ -104,7 +104,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
     // 同步等待器
     private var pendingNotifyReadyContinuation: CheckedContinuation<Void, Error>?
     private struct CommandWaiter {
-        let id = UUID()
+        let id: UUID
         let cmdId: UInt16?
         let continuation: CheckedContinuation<[(UInt16, Data)], Never>
     }

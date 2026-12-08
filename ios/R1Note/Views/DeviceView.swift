@@ -171,7 +171,7 @@ struct DeviceView: View {
             if let batt = ble.batteryPercent {
                 LabeledContent("电池电量") {
                     Label("\(batt)%", systemImage: batt > 20 ? "battery.75" : "battery.25")
-                        .foregroundStyle(batt > 20 ? .primary : .red)
+                        .foregroundStyle(batt > 20 ? Color.primary : Color.red)
                 }
             }
 
