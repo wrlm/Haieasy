@@ -59,7 +59,9 @@ struct DeviceView: View {
                         await wifi.refreshFileList()
                     } else if ble.isReady {
                         await ble.refreshDeviceStatus()
-                        await ble.refreshFileList()
+                        if !ble.isDeviceRecording {
+                            await ble.refreshFileList()
+                        }
                     } else {
                         ble.startScan()
                     }
@@ -85,7 +87,9 @@ struct DeviceView: View {
                                     await wifi.refreshFileList()
                                 } else {
                                     await ble.refreshDeviceStatus()
-                                    await ble.refreshFileList()
+                                    if !ble.isDeviceRecording {
+                                        await ble.refreshFileList()
+                                    }
                                 }
                             }
                         } label: {
@@ -598,6 +602,20 @@ struct DeviceView: View {
             }
             .padding(.horizontal, 4)
 
+            if ble.isDeviceRecording && !files.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "record.circle.fill")
+                        .foregroundStyle(.red)
+                    Text("正在录音中，结束录音后将自动刷新最新文件")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+
             if activeIsLoadingFiles {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -610,12 +628,12 @@ struct DeviceView: View {
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else if files.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: "waveform")
+                    Image(systemName: ble.isDeviceRecording ? "record.circle" : "waveform")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
-                    Text("录音卡内暂无录音")
+                        .foregroundStyle(ble.isDeviceRecording ? .red : .secondary)
+                    Text(ble.isDeviceRecording ? "录音卡正在录制中" : "录音卡内暂无录音")
                         .font(.subheadline.weight(.medium))
-                    Text("按卡上实体键或点击上方「开始录音」即可录制")
+                    Text(ble.isDeviceRecording ? "录制期间设备暂不返回文件列表，结束录音后将自动刷新" : "按卡上实体键或点击上方「开始录音」即可录制")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

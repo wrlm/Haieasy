@@ -31,6 +31,20 @@ struct R1StorageSpace: Equatable {
     }
 }
 
+struct R1DeviceStatus: Equatable {
+    /// 实机 STATUS (cmd=3) 9 字节状态块：
+    /// - 空闲：[01 00 00 00 00 00 00 00 00]
+    /// - 录音中：[03 10 00 00 00 00 01 00 00]
+    let stateCode: UInt8
+    let flags: UInt8
+    let scene: UInt8
+    let raw: Data
+
+    var isRecording: Bool {
+        stateCode == 0x03 || stateCode == 0x02
+    }
+}
+
 struct R1USBStatus: Equatable {
     let result: UInt8
     let usbConfig: UInt8
@@ -47,7 +61,11 @@ struct R1RemoteFile: Identifiable, Equatable, Hashable {
 
     var recordedDate: Date? {
         if sessionId > 1_000_000_000 && sessionId < 2_100_000_000 {
-            return Date(timeIntervalSince1970: TimeInterval(sessionId))
+            // 实机固件收到 TIME (unix_utc, tz_hours) 后，以本地时钟秒数 (unix_utc + tz_hours * 3600) 作为 sessionId
+            let rawSeconds = TimeInterval(sessionId)
+            let approx = Date(timeIntervalSince1970: rawSeconds)
+            let tzOffset = TimeInterval(TimeZone.current.secondsFromGMT(for: approx))
+            return Date(timeIntervalSince1970: rawSeconds - tzOffset)
         }
         return nil
     }
@@ -336,6 +354,14 @@ enum R1Protocol {
     static func parseBattery(_ payload: Data) -> Int? {
         guard payload.count >= 2, payload[0] == 0 else { return nil }
         return Int(payload[1])
+    }
+
+    static func parseDeviceStatus(_ payload: Data) -> R1DeviceStatus? {
+        guard !payload.isEmpty else { return nil }
+        let state = payload[0]
+        let flags = payload.count > 1 ? payload[1] : 0
+        let scene = payload.count > 6 ? payload[6] : 0
+        return R1DeviceStatus(stateCode: state, flags: flags, scene: scene, raw: payload)
     }
 
     static func parseSystemSpace(_ payload: Data) -> R1StorageSpace? {

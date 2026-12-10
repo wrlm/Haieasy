@@ -286,10 +286,14 @@ final class R1BluetoothManager: NSObject, ObservableObject {
             connectionState = .ready
             log("<- 握手成功！(status=0, tz=\(hs.timezone))", level: .success)
 
-            // 4. 自动同步时间、读取电量/空间/文件列表
+            // 4. 自动同步时间、读取设备状态（含是否正在录音）/电量/空间/文件列表
             await syncTime()
             await refreshDeviceStatus()
-            await refreshFileList()
+            if !isDeviceRecording {
+                await refreshFileList()
+            } else {
+                log("检测到录音卡正在录制中，暂停拉取文件列表（停止录音后将自动刷新）", level: .info)
+            }
         } catch {
             log("握手失败：\(error.localizedDescription)", level: .error)
             connectionState = .failed(error.localizedDescription)
@@ -301,20 +305,36 @@ final class R1BluetoothManager: NSObject, ObservableObject {
 
     func syncTime() async {
         guard isReady else { return }
-        let pkt = R1Protocol.buildTimeSync()
-        _ = try? await sendAndCollect(pkt, waitForCmd: R1Constants.CommandID.time.rawValue, timeout: 1.5)
-        log("已同步设备时钟为当前手机时间")
+        let now = Date()
+        let pkt = R1Protocol.buildTimeSync(date: now)
+        let txHex = pkt.map { String(format: "%02x", $0) }.joined(separator: " ")
+        let frames = (try? await sendAndCollect(pkt, waitForCmd: R1Constants.CommandID.time.rawValue, timeout: 2.0)) ?? []
+        if let payload = frames.first(where: { $0.0 == R1Constants.CommandID.time.rawValue })?.1 {
+            let rxHex = payload.map { String(format: "%02x", $0) }.joined(separator: " ")
+            log("<- TIME (cmd=4) 校时回包 len=\(payload.count) rx=[\(rxHex)] (tx=[\(txHex)])", level: .success)
+        } else {
+            log("⚠️ TIME (cmd=4) 校时未收到回包 (tx=[\(txHex)])", level: .warning)
+        }
     }
 
     func refreshDeviceStatus() async {
         guard isReady else { return }
+        if let statusFrames = try? await sendAndCollect(R1Protocol.buildStatusQuery(), waitForCmd: R1Constants.CommandID.status.rawValue, timeout: 2.0),
+           let payload = statusFrames.first(where: { $0.0 == R1Constants.CommandID.status.rawValue })?.1,
+           let devStatus = R1Protocol.parseDeviceStatus(payload) {
+            isDeviceRecording = devStatus.isRecording
+            let hex = payload.map { String(format: "%02x", $0) }.joined(separator: " ")
+            log("<- STATUS (cmd=3) state=0x\(String(format: "%02x", devStatus.stateCode)) recording=\(devStatus.isRecording) hex=[\(hex)]")
+        }
+
         if let battFrames = try? await sendAndCollect(R1Protocol.buildBatteryQuery(), waitForCmd: R1Constants.CommandID.battery.rawValue, timeout: 2.0),
            let payload = battFrames.first(where: { $0.0 == R1Constants.CommandID.battery.rawValue })?.1,
            let batt = R1Protocol.parseBattery(payload) {
             batteryPercent = batt
         }
 
-        if let spaceFrames = try? await sendAndCollect(R1Protocol.buildSystemSpaceQuery(), waitForCmd: R1Constants.CommandID.systemSpace.rawValue, timeout: 2.5),
+        if !isDeviceRecording,
+           let spaceFrames = try? await sendAndCollect(R1Protocol.buildSystemSpaceQuery(), waitForCmd: R1Constants.CommandID.systemSpace.rawValue, timeout: 2.5),
            let payload = spaceFrames.first(where: { $0.0 == R1Constants.CommandID.systemSpace.rawValue })?.1,
            let space = R1Protocol.parseSystemSpace(payload) {
             storageSpace = space
@@ -322,9 +342,9 @@ final class R1BluetoothManager: NSObject, ObservableObject {
 
         let battStr = batteryPercent.map { "\($0)%" } ?? "未知"
         let spaceStr = storageSpace.map {
-            "\(R1Formatters.formatBytes($0.usedBytes)) / \(R1Formatters.formatBytes($0.totalBytes)) (raw free=\($0.freeKB) KB, total=\($0.totalKB) KB)"
-        } ?? "未知"
-        log("设备状态：电量 \(battStr)，存储 \(spaceStr)")
+            "\(R1Formatters.formatBytes($0.usedBytes)) / \(R1Formatters.formatBytes($0.totalBytes))"
+        } ?? (isDeviceRecording ? "录制中暂不可读" : "未知")
+        log("设备状态：\(isDeviceRecording ? "录音中" : "空闲")，电量 \(battStr)，存储 \(spaceStr)")
     }
 
     func refreshFileList() async {
@@ -336,6 +356,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
         var nextStart: Int32 = 0
         var expectedTotal: Int? = nil
 
+        var receivedAnyListPage = false
         for _ in 0..<16 {
             let pkt = R1Protocol.buildSessionList(start: nextStart, single: 0)
             let frames = (try? await sendAndCollect(pkt, waitForCmd: R1Constants.CommandID.sessionList.rawValue, timeout: 3.0)) ?? []
@@ -344,6 +365,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
                 .compactMap { R1Protocol.parseSessionList($0.1) }
 
             if pages.isEmpty { break }
+            receivedAnyListPage = true
 
             var addedThisRound = 0
             for page in pages {
@@ -381,8 +403,14 @@ final class R1BluetoothManager: NSObject, ObservableObject {
             }
         }
 
+        if !receivedAnyListPage {
+            log("⚠️ SESSION_LIST 未收到回包（设备可能正在录音中）", level: .warning)
+            return
+        }
+
         remoteFiles = bySessionID.values.sorted { $0.sessionId > $1.sessionId }
-        log("读取到 \(remoteFiles.count) 个录音文件" + (expectedTotal.map { "（设备总计 \($0)）" } ?? ""))
+        let sampleSids = remoteFiles.prefix(3).map { "\($0.sessionId)(\($0.displayTitle))" }.joined(separator: ", ")
+        log("读取到 \(remoteFiles.count) 个录音文件" + (expectedTotal.map { "（设备总计 \($0)）" } ?? "") + (sampleSids.isEmpty ? "" : " [\(sampleSids)]"))
     }
 
     func setUSBMode(_ enable: Bool) async {
@@ -728,12 +756,27 @@ final class R1BluetoothManager: NSObject, ObservableObject {
             commandBuffer.append((cmdId, payload))
 
             // 实时同步被动推送的状态通知
+            let payloadHex = payload.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
             if cmdId == R1Constants.CommandID.battery.rawValue, let batt = R1Protocol.parseBattery(payload) {
                 batteryPercent = batt
             } else if cmdId == R1Constants.CommandID.recordingStartFromDevice.rawValue {
                 isDeviceRecording = true
-            } else if cmdId == R1Constants.CommandID.recordingEnd.rawValue {
+                log("<- 设备推送开始录音 (cmd=24) hex=[\(payloadHex)]", level: .info)
+            } else if cmdId == R1Constants.CommandID.recordingEnd.rawValue
+                        || cmdId == R1Constants.CommandID.sendFileDeleteOrStopRec.rawValue {
                 isDeviceRecording = false
+                log("<- 设备推送停止录音 (cmd=\(cmdId)) hex=[\(payloadHex)]", level: .success)
+                if pendingCommandWaiters.isEmpty {
+                    Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 700_000_000)
+                        await self?.refreshDeviceStatus()
+                        await self?.refreshFileList()
+                    }
+                }
+            } else if cmdId == R1Constants.CommandID.recordingPause.rawValue
+                        || cmdId == R1Constants.CommandID.recordingResume.rawValue
+                        || cmdId == R1Constants.CommandID.sceneChangeNotice.rawValue {
+                log("<- 设备推送事件 cmd=\(cmdId) hex=[\(payloadHex)]", level: .info)
             }
 
             if let idx = pendingCommandWaiters.firstIndex(where: { $0.cmdId == cmdId || $0.cmdId == nil }) {

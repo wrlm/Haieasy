@@ -13,6 +13,7 @@
 		A10000BF0000000000000008 /* R1BluetoothManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000007 /* R1BluetoothManager.swift */; };
 		A10000BF000000000000000A /* R1WifiServerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000009 /* R1WifiServerManager.swift */; };
 		A10000BF000000000000000C /* AudioPlayerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000B /* AudioPlayerManager.swift */; };
+		A10000BF0000000000000016 /* SpeechTranscriptionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000017 /* SpeechTranscriptionManager.swift */; };
 		A10000BF000000000000000E /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000D /* DeviceView.swift */; };
 		A10000BF0000000000000010 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR000000000000000F /* LibraryView.swift */; };
 		A10000BF0000000000000012 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000FR0000000000000011 /* SettingsView.swift */; };
@@ -27,6 +28,7 @@
 		A10000FR0000000000000007 /* R1BluetoothManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = R1BluetoothManager.swift; sourceTree = "<group>"; };
 		A10000FR0000000000000009 /* R1WifiServerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = R1WifiServerManager.swift; sourceTree = "<group>"; };
 		A10000FR000000000000000B /* AudioPlayerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayerManager.swift; sourceTree = "<group>"; };
+		A10000FR0000000000000017 /* SpeechTranscriptionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechTranscriptionManager.swift; sourceTree = "<group>"; };
 		A10000FR000000000000000D /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
 		A10000FR000000000000000F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		A10000FR0000000000000011 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -97,6 +99,7 @@
 				A10000FR0000000000000007 /* R1BluetoothManager.swift */,
 				A10000FR0000000000000009 /* R1WifiServerManager.swift */,
 				A10000FR000000000000000B /* AudioPlayerManager.swift */,
+				A10000FR0000000000000017 /* SpeechTranscriptionManager.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -186,6 +189,7 @@
 				A10000BF0000000000000008 /* R1BluetoothManager.swift in Sources */,
 				A10000BF000000000000000A /* R1WifiServerManager.swift in Sources */,
 				A10000BF000000000000000C /* AudioPlayerManager.swift in Sources */,
+				A10000BF0000000000000016 /* SpeechTranscriptionManager.swift in Sources */,
 				A10000BF000000000000000E /* DeviceView.swift in Sources */,
 				A10000BF0000000000000010 /* LibraryView.swift in Sources */,
 				A10000BF0000000000000012 /* SettingsView.swift in Sources */,

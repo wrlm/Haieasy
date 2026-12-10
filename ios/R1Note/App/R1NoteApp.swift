@@ -5,6 +5,7 @@ struct R1NoteApp: App {
     @StateObject private var ble = R1BluetoothManager()
     @StateObject private var wifi = R1WifiServerManager()
     @StateObject private var audio = AudioPlayerManager()
+    @StateObject private var speech = SpeechTranscriptionManager()
 
     var body: some Scene {
         WindowGroup {
@@ -12,6 +13,7 @@ struct R1NoteApp: App {
                 .environmentObject(ble)
                 .environmentObject(wifi)
                 .environmentObject(audio)
+                .environmentObject(speech)
                 .onAppear {
                     ble.onFileSaved = { _ in
                         Task { @MainActor in

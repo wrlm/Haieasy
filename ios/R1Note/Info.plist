@@ -30,6 +30,13 @@
 	<string>用于扫描并连接您的恒智易 R1 录音卡。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于在连接录音卡 Wi-Fi 热点时通过本地端口 8081 高速接收录音文件。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于调用 Apple 端侧语音识别引擎，将录音本地转写为文字。</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

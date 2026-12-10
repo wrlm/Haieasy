@@ -222,6 +222,8 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
             stopPlayback()
         }
         try? FileManager.default.removeItem(at: item.url)
+        let txtURL = SpeechTranscriptionManager.transcriptURL(for: item.url)
+        try? FileManager.default.removeItem(at: txtURL)
         reloadRecordings()
     }
 
@@ -242,6 +244,11 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
 
         do {
             try FileManager.default.moveItem(at: item.url, to: newURL)
+            let oldTxt = SpeechTranscriptionManager.transcriptURL(for: item.url)
+            let newTxt = SpeechTranscriptionManager.transcriptURL(for: newURL)
+            if FileManager.default.fileExists(atPath: oldTxt.path) {
+                try? FileManager.default.moveItem(at: oldTxt, to: newTxt)
+            }
             reloadRecordings()
             if wasPlaying {
                 startPlayback(url: newURL)

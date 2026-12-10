@@ -61,8 +61,8 @@
 |---|---:|---|---|
 | `HANDSHAKE` | `1` | `01 00` | 两段式握手（读 SSN / Token 鉴权） |
 | `SSN` | `2` | `02 00` | 返回序列号、固件版本与实际 `isBind` |
-| `STATUS` | `3` | `03 00` | 查询设备状态（返回 9 字节状态块） |
-| `TIME` | `4` | `04 00` | 同步时间：`uint32_le unix_sec` + `int8 tz_hours` |
+| `STATUS` | `3` | `03 00` | 查询设备状态（9 字节状态块：`payload[0]=0x01` 空闲，`0x03` 录音中） |
+| `TIME` | `4` | `04 00` | 同步时间：`uint32_le unix_utc` + `int8 tz_hours`（固件内部加时区生成本地挂钟 `sessionId`） |
 | `UNBIND` | `5` | `05 00` | 强制解绑（载荷 `0x01`，慎用） |
 | `SYSTEM_SPACE` | `6` | `06 00` | 查询磁盘容量：`uint32_le total_kb` + `uint32_le free_kb` + `uint32_le reserved`（**实机单位为 KB**，64GB 设备约 `58.25 GB`） |
 | `RESET_PASSWORD` | `7` | `07 00` | 重置密码 |
@@ -143,7 +143,8 @@
 - **请求列表**：`01 1A 00` + `int32_le(start)` + `int32_le(single)` + `00`（通常传 `start=0, single=0`）。
 - **列表回包**（`cmd = 26`）：
   `int32_le(uid)` + `uint16_le(totals)` + `uint16_le(start)` + `N × FileInfo(int32_le sessionId, uint32_le fileSize, uint16_le attr)`（每条 10 字节，单包最多 7 条；`totals > 7` 时需继续接收后续包或按累计条数翻页）。
-  - 实机同步时间后，`sessionId` 即为录制开始的 Unix 秒级时间戳。
+  - **实机时间戳规则**：发送 `TIME (cmd=4)` 传入 `(unix_utc, tz_hours)` 后，固件会将 `tz_hours * 3600` 叠加到内部时钟中，导致 `sessionId` 实际为**本地挂钟秒数（`unix_utc + tz_hours * 3600`）**；客户端还原日期时应按 UTC/GMT 解析（或减去本地时区偏移），否则显示时间会偏移一个时区（例如东八区偏晚 8 小时）。
+  - **物理按键录音期间行为**：通过 `STATUS (cmd=3)` 可在连接时即时识别设备是否正在录音（空闲返回 `01 00 00 00 00 00 00 00 00`，录音中返回 `03 10 00 00 00 00 01 00 00`）；录音进行时固件仍响应 `BATTERY (cmd=9)`，但会暂停响应 `SYSTEM_SPACE (cmd=6)` 与 `SESSION_LIST (cmd=26)`，待物理按键或 App 结束录音后主动推送 `cmd=23`（`RECORDING_END`），此时即可刷新容量与最新文件列表。
 - **分片下载请求**：
   `01 1C 00` + `int32_le(sessionId)` + `int32_le(startOffset)` + `int32_le(endOffset)` + `00`（每次通常拉取 `9000` 字节）。
 - **音频数据通道**：

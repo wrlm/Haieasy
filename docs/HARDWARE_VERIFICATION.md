@@ -17,11 +17,13 @@
 | 远程录音 → BLE 分片下载 | ✅ 端到端通过 | `9000B` 分片 + 496B 通知帧，约 `20 KB/s`，实测 0 字节缺失 |
 | `.avo` 音频真实编码 | ✅ 标准 MP3 | 文件头为 `FF F3 88 84`（MPEG2 Layer III, 16 kHz, 64 kbps, 288B/帧），直接改后缀 `.mp3` 可播 |
 | `SYSTEM_SPACE (cmd=6)` 单位 | ⚠️ 单位为 KB | 返回的两个 `uint32_le` 单位是 **KB** 而非字节（64GB 实机格式化总空间约 `58.25 GB`，不能直接按 Byte 解析） |
+| `TIME (cmd=4)` 与 `sessionId` 时区 | ⚠️ 本地挂钟秒数 | 固件在 `unix_utc` 基础上叠加 `tz_hours * 3600` 作为 `sessionId`；客户端需按 `gmtime` 或扣除本地时区偏移解析，避免出现 +8h 偏差 |
+| 物理按键录音 & `STATUS (cmd=3)` | ✅ 已打通 | 空闲态 `payload[0]=0x01`，录音态 `payload[0]=0x03`；录音期间固件暂停响应 `SYSTEM_SPACE` 和 `SESSION_LIST`，停录时推送 `cmd=23` |
 | Wi-Fi 热点高速传输 (`TCP 8081`) | ✅ 实机端到端通过 | 设备先发 `cmder=2 {"token":""}`，主机回发 Token 后**实机回复 `cmder=2 {"Status":1}`**（大写 `S`，非 `cmder=1`），空闲发纯文本 `"client ping"` 心跳 |
 
 ---
 
-## 二、实战中极易踩中的 3 个坑
+## 二、实战中极易踩中的 5 个坑
 
 1. **只靠“带响应写入”连接会导致第一步就失败**
    - 不少 BLE 库默认 `response=True`，在 R1 上会直接被拒写；本仓库 Python (`bleak`) 与 iOS (`CoreBluetooth`) 代码均已固定为无应答写（`response=False` / `.withoutResponse`）。
@@ -31,6 +33,9 @@
    - 实测当 `usbmsCtl=1` 时，`RECORDING_START_FROM_APP` 会返回正常应答，但录制结束后的 `SESSION_LIST` 始终为空且剩余空间不减少；发送 `01 0c 00 00` 关闭 U 盘模式后立即恢复正常。
 4. **Wi-Fi 鉴权回包复用 `cmder=2` 且字段首字母大写**
    - 实机连入 `8081` 后先发 `cmder=2 {"token":""}`；主机发完 `{"token":"...","stamp":...}` 后，设备直接回发 `cmder=2 {"Status":1}`（而非 `cmder=1`）。若服务端未区分带 `Status` 的回包而继续回发 `cmder=2`，会陷入死循环刷屏直到断连；同时需单独识别并回复纯文本 `"client ping"` 心跳，避免被误解析为二进制帧。
+5. **`sessionId` 时间偏差与物理按键录音期间拉取列表超时**
+   - 校时指令 `TIME (cmd=4)` 写入 `(unix_utc, tz_hours)` 后，固件会把 `sessionId` 存为本地挂钟时间戳（`unix_utc + tz_hours * 3600`），解析时直接当 UTC epoch 转本地时间会多加一个时区；
+   - 若用户先按录音卡实体键开始录音再打开 App，此时固件会静默忽略 `SESSION_LIST` 与 `SYSTEM_SPACE`。客户端需在握手后先查 `STATUS (cmd=3)`，当 `payload[0] == 0x03` 时显示“录音中”并保留已有缓存列表，监听到 `cmd=23` 停录推送后再自动刷新。
 
 ---
 

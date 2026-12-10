@@ -87,7 +87,7 @@ python python/r1_cli.py usb off
 ## 快速上手 B：iPhone 纯原生客户端（[ios/](ios)）
 
 `ios/` 目录内置了一套零第三方依赖的 SwiftUI iOS 客户端（`R1Note`）：
-- **无第三方库**：内置纯 Apple `Network.framework`（`NWListener` + `NWProtocolWebSocket`）Wi-Fi 热点高速传输，以及 `AVAudioPlayer` 原生 MP3 直播（支持倍速 `1.0x~2.0x`、拖动进度条、AirDrop/微信分享），并开启了 `UIFileSharingEnabled`（导出的音频直接在 iPhone 自带「文件」App 内可见）；
+- **无第三方库**：内置纯 Apple `Network.framework`（`NWListener` + `NWProtocolWebSocket`）Wi-Fi 热点高速传输、`AVAudioPlayer` 原生 MP3 直播（支持倍速 `1.0x~2.0x`、拖动进度条、AirDrop/微信分享）、实机实体按键录音同步与时间戳校准，以及 **多引擎语音转写**（支持 Apple 端侧 `SpeechAnalyzer` / `SFSpeechRecognizer`、阿里云百炼 `paraformer-v2` 说话人分离+可点击跳转时间轴、阿里云百炼 `qwen3-asr-flash` 自动无损 MP3 分片，以及任意 OpenAI 兼容 Whisper 端点），并开启了 `UIFileSharingEnabled`（导出的音频与文稿直接在 iPhone 自带「文件」App 内可见）；
 - **免费个人 Apple ID 即可自签安装（无需购买 ¥688 开发者账号）**：
   - **有 Mac**：打开 `ios/R1Note.xcodeproj`，在 `Signing & Capabilities` 选自己的个人 Apple ID，改个专属 `Bundle Identifier` 后插上 iPhone 按 `Cmd + R` 运行（个人免费证书每 7 天续签一次，已保存的录音不会丢）；
   - **只有 Windows + iPhone（无 Mac）**：Fork 本仓库后在 GitHub Actions 运行 `.github/workflows/build-ipa.yml`，下载生成的无签名 `R1Note-unsigned.ipa`，在 Windows 上通过 **Sideloadly / AltStore** 用个人 Apple ID 自签装入 iPhone。

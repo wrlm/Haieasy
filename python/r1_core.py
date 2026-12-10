@@ -98,6 +98,19 @@ class HandshakeResult:
 
 
 @dataclass
+class DeviceStatus:
+    """实机 STATUS (cmd=3) 9 字节状态块：空闲 [01 00 ...]，录音中 [03 10 00 00 00 00 01 00 00]。"""
+    state_code: int
+    flags: int
+    scene: int
+    raw: bytes
+
+    @property
+    def is_recording(self) -> bool:
+        return self.state_code in (0x02, 0x03)
+
+
+@dataclass
 class RemoteFile:
     session_id: int
     file_size: int
@@ -106,7 +119,8 @@ class RemoteFile:
     @property
     def display_time(self) -> str:
         if 1_000_000_000 < self.session_id < 2_100_000_000:
-            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.session_id))
+            # 实机收到 TIME (unix_utc, tz_hours) 后以本地挂钟秒数 (unix_utc + tz_hours * 3600) 作为 session_id
+            return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(self.session_id))
         return "—"
 
 
@@ -315,6 +329,15 @@ def parse_handshake(payload: bytes) -> Optional[HandshakeResult]:
     return HandshakeResult(status=status, timezone=tz, trailing=trailing)
 
 
+def parse_device_status(payload: bytes) -> Optional[DeviceStatus]:
+    if not payload:
+        return None
+    state = payload[0]
+    flags = payload[1] if len(payload) > 1 else 0
+    scene = payload[6] if len(payload) > 6 else 0
+    return DeviceStatus(state_code=state, flags=flags, scene=scene, raw=payload)
+
+
 def parse_session_list(payload: bytes):
     if len(payload) < 8:
         return None
@@ -475,6 +498,13 @@ class R1Session:
     async def sync_time(self):
         await self.send(build_time_sync(), want_cmd=4, timeout=2.0)
 
+    async def get_status(self) -> Optional[DeviceStatus]:
+        """查询设备运行状态（空闲 / 物理按键或 App 录音中）。"""
+        for cmd, raw in await self.send(build_status_query(), want_cmd=3, timeout=2.5):
+            if cmd == 3 and len(raw) >= 4:
+                return parse_device_status(raw[3:])
+        return None
+
     async def get_battery(self) -> Optional[int]:
         for cmd, raw in await self.send(build_battery_query(), want_cmd=9, timeout=2.5):
             if cmd == 9 and len(raw) >= 5 and raw[3] == 0:
@@ -605,7 +635,7 @@ class R1Session:
             self.rx_audio.clear()
 
         missing = size - sum(mask)
-        ts = time.strftime("%Y%m%d_%H%M%S", time.localtime(rf.session_id)) if 1_000_000_000 < rf.session_id < 2_100_000_000 else time.strftime("%Y%m%d_%H%M%S")
+        ts = time.strftime("%Y%m%d_%H%M%S", time.gmtime(rf.session_id)) if 1_000_000_000 < rf.session_id < 2_100_000_000 else time.strftime("%Y%m%d_%H%M%S")
         ext = ".mp3" if is_likely_mp3(buf) else ".avo"
         target = out_dir / f"R1_{ts}_{rf.session_id}{ext}"
         target.write_bytes(buf)
