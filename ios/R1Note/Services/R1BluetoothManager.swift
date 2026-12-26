@@ -126,14 +126,23 @@ final class R1BluetoothManager: NSObject, ObservableObject {
     private var pendingCommandWaiters: [CommandWaiter] = []
     private var commandBuffer: [(UInt16, Data)] = []
 
-    // 当前下载会话缓冲
-    private struct ActiveDownload {
+    // 当前下载会话缓冲（使用引用类型避免大文件写包触发 Copy-on-Write 拷贝）
+    private final class ActiveDownload {
         let sessionId: Int32
         let totalSize: Int
         var buffer: [UInt8]
         var covered: [Bool]
         var receivedUniqueCount: Int
         var lastPacketTime: Date
+
+        init(sessionId: Int32, totalSize: Int) {
+            self.sessionId = sessionId
+            self.totalSize = totalSize
+            self.buffer = [UInt8](repeating: 0, count: totalSize)
+            self.covered = [Bool](repeating: false, count: totalSize)
+            self.receivedUniqueCount = 0
+            self.lastPacketTime = Date()
+        }
     }
     private var activeDownload: ActiveDownload?
     private var downloadCancelled = false
@@ -622,11 +631,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
 
         activeDownload = ActiveDownload(
             sessionId: file.sessionId,
-            totalSize: total,
-            buffer: [UInt8](repeating: 0, count: total),
-            covered: [Bool](repeating: false, count: total),
-            receivedUniqueCount: 0,
-            lastPacketTime: Date()
+            totalSize: total
         )
 
         let startedAt = Date()
@@ -651,9 +656,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
                     endOffset: Int32(end)
                 )
                 if let active = activeDownload {
-                    var updated = active
-                    updated.lastPacketTime = Date()
-                    activeDownload = updated
+                    active.lastPacketTime = Date()
                 }
                 writeCommandWithoutResponse(req)
 
@@ -830,7 +833,7 @@ final class R1BluetoothManager: NSObject, ObservableObject {
     private func handleIncomingData(_ raw: Data) {
         switch R1Protocol.decodePacket(raw) {
         case .audio(let chunk):
-            guard var active = activeDownload, chunk.sessionId == active.sessionId else { return }
+            guard let active = activeDownload, chunk.sessionId == active.sessionId else { return }
             let start = chunk.offset
             let end = min(start + chunk.payload.count, active.totalSize)
             if start < end {
@@ -838,16 +841,15 @@ final class R1BluetoothManager: NSObject, ObservableObject {
                 chunk.payload.withUnsafeBytes { ptr in
                     guard let base = ptr.bindMemory(to: UInt8.self).baseAddress else { return }
                     for i in 0..<copyLen {
-                        let dstIdx = start + i
-                        active.buffer[dstIdx] = base[i]
-                        if !active.covered[dstIdx] {
-                            active.covered[dstIdx] = true
+                        let dst = start + i
+                        active.buffer[dst] = base[i]
+                        if !active.covered[dst] {
+                            active.covered[dst] = true
                             active.receivedUniqueCount += 1
                         }
                     }
                 }
                 active.lastPacketTime = Date()
-                activeDownload = active
             }
 
         case .command(let cmdId, let payload, _):

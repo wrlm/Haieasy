@@ -69,6 +69,27 @@ class AudioPlayerManager(private val context: Context) {
         return target
     }
 
+    /** 零内存拷贝保存大文件录音（仅读取首 4 字节判断 MP3 头后移动/复制文件） */
+    fun saveRecordingFile(tempFile: File, suggestedBaseName: String): File {
+        val head = ByteArray(4)
+        val readLen = runCatching {
+            tempFile.inputStream().use { it.read(head) }
+        }.getOrDefault(0)
+        val ext = if (readLen >= 2 && R1Protocol.isLikelyMP3(head)) "mp3" else "avo"
+        var target = File(recordingsDir, "$suggestedBaseName.$ext")
+        var suffix = 2
+        while (target.exists()) {
+            target = File(recordingsDir, "${suggestedBaseName}_$suffix.$ext")
+            suffix++
+        }
+        if (!tempFile.renameTo(target)) {
+            tempFile.copyTo(target, overwrite = true)
+            tempFile.delete()
+        }
+        reloadRecordings()
+        return target
+    }
+
     fun reloadRecordings() {
         val dir = recordingsDir
         val files = dir.listFiles()

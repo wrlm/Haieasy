@@ -23,12 +23,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -36,6 +38,187 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
+import kotlin.math.roundToInt
+
+/** O(1) 区间覆盖追踪器（用于磁盘流式大文件下载与持久化断点续传） */
+private class WifiIntervalTracker(val totalSize: Int, initialIntervals: List<Pair<Int, Int>> = emptyList()) {
+    private val intervals = mutableListOf<Pair<Int, Int>>()
+    var uniqueBytes: Int = 0
+        private set
+
+    init {
+        initialIntervals.forEach { (s, e) -> add(s, e) }
+    }
+
+    fun add(rawStart: Int, rawEnd: Int): Int {
+        val s = maxOf(0, rawStart)
+        val e = minOf(totalSize, rawEnd)
+        if (s >= e) return 0
+
+        val last = intervals.lastOrNull()
+        if (last == null) {
+            intervals.add(s to e)
+            val delta = e - s
+            uniqueBytes += delta
+            return delta
+        }
+        if (s == last.second) {
+            intervals[intervals.lastIndex] = last.first to e
+            val delta = e - s
+            uniqueBytes += delta
+            return delta
+        }
+        if (s > last.second) {
+            intervals.add(s to e)
+            val delta = e - s
+            uniqueBytes += delta
+            return delta
+        }
+
+        val merged = ArrayList<Pair<Int, Int>>(intervals.size + 1)
+        var ns = s
+        var ne = e
+        var inserted = false
+        for (iv in intervals) {
+            when {
+                iv.second < ns -> merged.add(iv)
+                iv.first > ne -> {
+                    if (!inserted) {
+                        merged.add(ns to ne)
+                        inserted = true
+                    }
+                    merged.add(iv)
+                }
+                else -> {
+                    ns = minOf(ns, iv.first)
+                    ne = maxOf(ne, iv.second)
+                }
+            }
+        }
+        if (!inserted) merged.add(ns to ne)
+        val oldUnique = uniqueBytes
+        val newUnique = merged.sumOf { it.second - it.first }
+        intervals.clear()
+        intervals.addAll(merged)
+        uniqueBytes = newUnique
+        return maxOf(0, newUnique - oldUnique)
+    }
+
+    fun firstMissingOffset(): Int? {
+        if (totalSize <= 0) return null
+        val first = intervals.firstOrNull() ?: return 0
+        if (first.first > 0) return 0
+        if (first.second < totalSize) return first.second
+        return null
+    }
+
+    val isComplete: Boolean get() = uniqueBytes >= totalSize && firstMissingOffset() == null
+
+    fun toJsonArray(): JSONArray {
+        val arr = JSONArray()
+        intervals.forEach { (s, e) -> arr.put(JSONArray().put(s).put(e)) }
+        return arr
+    }
+}
+
+/** 磁盘流式下载会话（免 128MB+ 堆分配，支持跨断连断点续传） */
+private class WifiDiskDownloadSession(
+    val sessionId: Int,
+    val totalSize: Int,
+    partialsDir: File,
+) {
+    val partFile = File(partialsDir, "r1_part_$sessionId.part")
+    val metaFile = File(partialsDir, "r1_part_$sessionId.meta.json")
+    val tracker: WifiIntervalTracker
+    val raf: RandomAccessFile
+    val initialResumedBytes: Int
+    val startedMs: Long = System.currentTimeMillis()
+    @Volatile var lastPacketMs: Long = startedMs
+    @Volatile var lastUiPushMs: Long = 0L
+    private var lastMetaFlushBytes: Int
+    private val ioLock = Any()
+
+    init {
+        partialsDir.mkdirs()
+        val restored = mutableListOf<Pair<Int, Int>>()
+        if (partFile.exists() && metaFile.exists()) {
+            runCatching {
+                val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
+                val diskSize = partFile.length()
+                if (obj.optInt("sessionId") == sessionId &&
+                    obj.optInt("totalSize") == totalSize &&
+                    diskSize <= totalSize.toLong()
+                ) {
+                    val arr = obj.optJSONArray("intervals")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val pair = arr.optJSONArray(i) ?: continue
+                            if (pair.length() == 2) {
+                                val s = pair.optInt(0, -1)
+                                val e = pair.optInt(1, -1)
+                                if (s >= 0 && e > s && e.toLong() <= diskSize) {
+                                    restored.add(s to e)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (restored.isEmpty()) {
+            partFile.delete()
+            metaFile.delete()
+        }
+        tracker = WifiIntervalTracker(totalSize, restored)
+        initialResumedBytes = tracker.uniqueBytes
+        lastMetaFlushBytes = initialResumedBytes
+        raf = RandomAccessFile(partFile, "rw")
+    }
+
+    fun writeChunk(offset: Int, data: ByteArray, length: Int): Triple<Int, Int, Boolean> = synchronized(ioLock) {
+        val end = minOf(offset + length, totalSize)
+        if (offset < 0 || offset >= end) {
+            return@synchronized Triple(tracker.uniqueBytes, 0, tracker.isComplete)
+        }
+        val n = end - offset
+        raf.seek(offset.toLong())
+        raf.write(data, 0, n)
+        val added = tracker.add(offset, end)
+        lastPacketMs = System.currentTimeMillis()
+        if (tracker.uniqueBytes - lastMetaFlushBytes >= 1_048_576) {
+            flushMetaLocked()
+        }
+        Triple(tracker.uniqueBytes, added, tracker.isComplete)
+    }
+
+    fun uniqueBytes(): Int = synchronized(ioLock) { tracker.uniqueBytes }
+    fun firstMissingOffset(): Int? = synchronized(ioLock) { tracker.firstMissingOffset() }
+    fun isComplete(): Boolean = synchronized(ioLock) { tracker.isComplete }
+
+    fun flushMeta() = synchronized(ioLock) { flushMetaLocked() }
+
+    private fun flushMetaLocked() {
+        lastMetaFlushBytes = tracker.uniqueBytes
+        runCatching {
+            val obj = JSONObject()
+                .put("sessionId", sessionId)
+                .put("totalSize", totalSize)
+                .put("intervals", tracker.toJsonArray())
+                .put("updatedAt", System.currentTimeMillis() / 1000L)
+            metaFile.writeText(obj.toString(), Charsets.UTF_8)
+        }
+    }
+
+    fun close() = synchronized(ioLock) {
+        flushMetaLocked()
+        runCatching { raf.fd.sync() }
+        runCatching { raf.close() }
+    }
+
+    fun removeMeta() {
+        runCatching { metaFile.delete() }
+    }
+}
 
 data class WifiUiState(
     val isListening: Boolean = false,
@@ -92,14 +275,18 @@ class R1WifiServerManager(
     @Volatile var lastDownloadCancelled = false
         private set
 
-    private var dlSessionId: Int? = null
-    private var dlBuffer: ByteArray? = null
-    private var dlCovered: BooleanArray? = null
-    @Volatile private var dlUniqueCount = 0
-    @Volatile private var dlStartedMs = 0L
-    @Volatile private var dlLastPacketMs = 0L
+    @Volatile private var dlSession: WifiDiskDownloadSession? = null
     private var dlFinishDeferred: CompletableDeferred<Unit>? = null
-    private var dlErrorMsg: String? = null
+    @Volatile private var dlErrorMsg: String? = null
+
+    private fun partialsDir(): File = File(context.cacheDir, "r1_wifi_partials").apply { mkdirs() }
+
+    private fun cleanupExpiredPartials(maxAgeMs: Long = 7L * 86_400_000L) {
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        partialsDir().listFiles()?.forEach { f ->
+            if (f.lastModified() < cutoff) runCatching { f.delete() }
+        }
+    }
 
     /** Android 10+ 一键弹窗自动连入录音卡 Wi-Fi 热点并启动 8081 服务 */
     fun joinHotspotAndStartServer(ssid: String, password: String, rawToken: String, useDirectToken: Boolean) {
@@ -263,31 +450,44 @@ class R1WifiServerManager(
         val total = file.fileSize.toInt()
         downloadCancelled = false
         lastDownloadCancelled = false
-        dlSessionId = file.sessionId
-        dlBuffer = ByteArray(total)
-        dlCovered = BooleanArray(total)
-        dlUniqueCount = 0
-        dlStartedMs = System.currentTimeMillis()
-        dlLastPacketMs = dlStartedMs
         dlErrorMsg = null
+        cleanupExpiredPartials()
+
+        val sess = runCatching { WifiDiskDownloadSession(file.sessionId, total, partialsDir()) }.getOrElse { err ->
+            onLog?.invoke("[Wi-Fi] 创建下载缓存失败：${err.message}", R1LogEntry.Level.ERROR)
+            return null
+        }
+        dlSession = sess
+        val resumedBytes = sess.initialResumedBytes
 
         _state.update {
             it.copy(
                 downloadingSessionId = file.sessionId,
-                downloadReceived = 0,
+                downloadReceived = resumedBytes,
                 downloadTotal = total,
                 downloadSpeedKBps = 0.0,
             )
         }
-        onLog?.invoke("[Wi-Fi] 开始高速下载 ${file.shortTitle} (${R1Formatters.formatBytes(file.fileSize)})...", R1LogEntry.Level.INFO)
+        if (resumedBytes > 0) {
+            onLog?.invoke(
+                "[Wi-Fi] 检测到断点缓存（已收 ${R1Formatters.formatBytes(resumedBytes.toLong())} / ${R1Formatters.formatBytes(file.fileSize)}），自动续传 ${file.shortTitle}...",
+                R1LogEntry.Level.INFO,
+            )
+        } else {
+            onLog?.invoke("[Wi-Fi] 开始高速下载 ${file.shortTitle} (${R1Formatters.formatBytes(file.fileSize)})...", R1LogEntry.Level.INFO)
+        }
 
-        var startOffset = 0
-        var retries = 0
+        val maxConsecutiveStalls = 6
+        val stallTimeoutMs = 8_000L
+        var consecutiveStalls = 0
+
         try {
-            while (dlUniqueCount < total && retries < 3 && !downloadCancelled && _state.value.isAuthenticated) {
+            while (!downloadCancelled && _state.value.isAuthenticated && dlErrorMsg == null) {
+                val startOffset = sess.firstMissingOffset() ?: break
+                val bytesBeforeRound = sess.uniqueBytes()
                 val def = CompletableDeferred<Unit>()
                 dlFinishDeferred = def
-                dlLastPacketMs = System.currentTimeMillis()
+                sess.lastPacketMs = System.currentTimeMillis()
                 sendBinaryFrame(
                     12,
                     JSONObject()
@@ -299,13 +499,18 @@ class R1WifiServerManager(
 
                 val monitorJob = scope.launch {
                     while (!def.isCompleted) {
-                        delay(250)
+                        delay(300)
                         if (downloadCancelled) {
                             sendBinaryFrame(9, JSONObject().put("session", file.sessionId).put("scene", 0))
                             def.complete(Unit)
                             break
                         }
-                        if (System.currentTimeMillis() - dlLastPacketMs > 4000L) {
+                        if (!_state.value.isAuthenticated) {
+                            dlErrorMsg = "Wi-Fi 连接已断开"
+                            def.complete(Unit)
+                            break
+                        }
+                        if (System.currentTimeMillis() - sess.lastPacketMs > stallTimeoutMs) {
                             def.complete(Unit)
                             break
                         }
@@ -315,46 +520,72 @@ class R1WifiServerManager(
                 monitorJob.cancel()
                 if (dlFinishDeferred === def) dlFinishDeferred = null
 
-                if (downloadCancelled || dlErrorMsg != null) break
-                if (dlUniqueCount < total) {
-                    val cov = dlCovered ?: break
-                    val firstMissing = cov.indexOfFirst { !it }
-                    if (firstMissing >= 0) {
-                        retries++
-                        startOffset = firstMissing
-                        onLog?.invoke("[Wi-Fi] 接收停顿，发送 cmder=9 从偏移 $startOffset 续传 ($retries/3)...", R1LogEntry.Level.WARNING)
-                        sendBinaryFrame(9, JSONObject().put("session", file.sessionId).put("scene", 0))
-                        delay(200)
-                    } else {
-                        break
-                    }
+                sess.flushMeta()
+                if (downloadCancelled || dlErrorMsg != null || sess.isComplete()) break
+                if (!_state.value.isAuthenticated) {
+                    dlErrorMsg = "Wi-Fi 连接已断开"
+                    break
                 }
+
+                val afterBytes = sess.uniqueBytes()
+                if (afterBytes > bytesBeforeRound) {
+                    consecutiveStalls = 0
+                } else {
+                    consecutiveStalls++
+                }
+                if (consecutiveStalls > maxConsecutiveStalls) {
+                    dlErrorMsg = "连续 $maxConsecutiveStalls 次续传无响应"
+                    break
+                }
+                val nextOffset = sess.firstMissingOffset() ?: break
+                onLog?.invoke(
+                    "[Wi-Fi] 接收停顿，发送 cmder=9 从偏移 $nextOffset（已收 ${R1Formatters.formatBytes(afterBytes.toLong())}）续传 (${maxOf(1, consecutiveStalls)}/$maxConsecutiveStalls)...",
+                    R1LogEntry.Level.WARNING,
+                )
+                sendBinaryFrame(9, JSONObject().put("session", file.sessionId).put("scene", 0))
+                delay(500)
             }
 
+            sess.close()
+            val finalBytes = sess.uniqueBytes()
+
             if (downloadCancelled) {
-                onLog?.invoke("[Wi-Fi] 下载已取消", R1LogEntry.Level.WARNING)
+                onLog?.invoke(
+                    "[Wi-Fi] 下载已暂停（已缓存 ${R1Formatters.formatBytes(finalBytes.toLong())} / ${R1Formatters.formatBytes(file.fileSize)}，再次点击可断点续传）",
+                    R1LogEntry.Level.WARNING,
+                )
                 return null
             }
-            if (dlErrorMsg != null) {
-                onLog?.invoke("[Wi-Fi] 下载失败：$dlErrorMsg", R1LogEntry.Level.ERROR)
+
+            val elapsed = maxOf(0.05, (System.currentTimeMillis() - sess.startedMs) / 1000.0)
+            val newlyReceived = maxOf(0, finalBytes - resumedBytes)
+            val speed = newlyReceived / elapsed / 1024.0
+
+            // 绝不将缺失字节的残缺文件当“下载完成”保存，保留 .part 断点供下次续传
+            if (!sess.isComplete()) {
+                val missing = maxOf(0, total - finalBytes)
+                val reason = dlErrorMsg ?: "接收中断"
+                val pct = ((finalBytes.toDouble() / maxOf(1, total).toDouble()) * 100.0).roundToInt()
+                onLog?.invoke(
+                    "[Wi-Fi] 传输中断未完成（$reason）：已缓存 ${R1Formatters.formatBytes(finalBytes.toLong())} / ${R1Formatters.formatBytes(file.fileSize)}（$pct%），缺失 $missing B；重新点击下载将自动断点续传",
+                    R1LogEntry.Level.ERROR,
+                )
+                _state.update { it.copy(statusBanner = "传输中断（已缓存 $pct%），重新点击下载将自动断点续传") }
                 return null
             }
-            val raw = dlBuffer ?: return null
-            val missing = total - dlUniqueCount
-            val elapsed = maxOf(0.05, (System.currentTimeMillis() - dlStartedMs) / 1000.0)
-            val speed = total / elapsed / 1024.0
-            val saved = audioStorage.saveRecordingData(raw, file.suggestedFilenameBase)
+
+            sess.removeMeta()
+            val saved = audioStorage.saveRecordingFile(sess.partFile, file.suggestedFilenameBase)
             onLog?.invoke(
-                String.format(Locale.US, "[Wi-Fi] 下载完成：%s (%.1fs, %.1f KB/s, 缺失 %dB)", saved.name, elapsed, speed, missing),
-                if (missing == 0) R1LogEntry.Level.SUCCESS else R1LogEntry.Level.WARNING,
+                String.format(Locale.US, "[Wi-Fi] 下载完成：%s (%.1fs, %.1f KB/s, 完整校验 0B 缺失)", saved.name, elapsed, speed),
+                R1LogEntry.Level.SUCCESS,
             )
             _state.update { it.copy(statusBanner = String.format(Locale.US, "Wi-Fi 下载完成 (%.0f KB/s)", speed)) }
             onFileSaved?.invoke(saved)
             return saved
         } finally {
-            dlSessionId = null
-            dlBuffer = null
-            dlCovered = null
+            runCatching { sess.close() }
+            if (dlSession === sess) dlSession = null
             dlFinishDeferred = null
             _state.update { it.copy(downloadingSessionId = null) }
         }
@@ -503,6 +734,10 @@ class R1WifiServerManager(
                 if (clientSocket === sock) {
                     clientSocket = null
                     clientOut = null
+                    dlSession?.flushMeta()
+                    if (dlErrorMsg == null && !downloadCancelled) {
+                        dlErrorMsg = "Wi-Fi 连接已断开"
+                    }
                     dlFinishDeferred?.complete(Unit)
                     _state.update {
                         it.copy(
@@ -693,32 +928,27 @@ class R1WifiServerManager(
             }
 
             13 -> {
-                val buf = dlBuffer ?: return
-                val cov = dlCovered ?: return
+                val sess = dlSession ?: return
                 val sid = jsonIntIgnoreCase(js, "session") ?: return
                 val off = jsonIntIgnoreCase(js, "offset") ?: return
-                if (sid != dlSessionId || off < 0) return
+                if (sid != sess.sessionId || off < 0) return
                 val declared = jsonIntIgnoreCase(js, "length") ?: decoded.binData.size
-                val n = minOf(declared, decoded.binData.size, buf.size - off)
+                val n = minOf(declared, decoded.binData.size)
                 if (n > 0) {
-                    System.arraycopy(decoded.binData, 0, buf, off, n)
-                    var added = 0
-                    for (i in 0 until n) {
-                        if (!cov[off + i]) {
-                            cov[off + i] = true
-                            added++
+                    val (unique, _, isComplete) = sess.writeChunk(off, decoded.binData, n)
+                    val now = System.currentTimeMillis()
+                    if (isComplete || now - sess.lastUiPushMs >= 150L) {
+                        sess.lastUiPushMs = now
+                        val dt = maxOf(0.05, (now - sess.startedMs) / 1000.0)
+                        val delta = maxOf(0, unique - sess.initialResumedBytes)
+                        _state.update {
+                            it.copy(
+                                downloadReceived = unique,
+                                downloadSpeedKBps = delta / dt / 1024.0,
+                            )
                         }
                     }
-                    dlUniqueCount += added
-                    dlLastPacketMs = System.currentTimeMillis()
-                    val dt = maxOf(0.05, (dlLastPacketMs - dlStartedMs) / 1000.0)
-                    _state.update {
-                        it.copy(
-                            downloadReceived = dlUniqueCount,
-                            downloadSpeedKBps = dlUniqueCount / dt / 1024.0,
-                        )
-                    }
-                    if (dlUniqueCount >= buf.size) {
+                    if (isComplete) {
                         dlFinishDeferred?.complete(Unit)
                     }
                 }

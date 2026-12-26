@@ -58,6 +58,27 @@ final class AudioPlayerManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         return normalizedURL(target)
     }
 
+    /// 零内存拷贝保存大文件录音（仅读取首 4 字节判断 MP3 头后直接移动文件）
+    static func saveRecordingFile(from tempURL: URL, suggestedBaseName: String) throws -> URL {
+        let headData: Data
+        if let fh = try? FileHandle(forReadingFrom: tempURL) {
+            defer { try? fh.close() }
+            headData = (try? fh.read(upToCount: 4)) ?? Data()
+        } else {
+            headData = Data()
+        }
+        let ext = R1Protocol.isLikelyMP3(headData) ? "mp3" : "avo"
+        let dir = recordingsDirectory
+        var target = dir.appendingPathComponent("\(suggestedBaseName).\(ext)")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: target.path) {
+            target = dir.appendingPathComponent("\(suggestedBaseName)_\(suffix).\(ext)")
+            suffix += 1
+        }
+        try FileManager.default.moveItem(at: tempURL, to: target)
+        return normalizedURL(target)
+    }
+
     func reloadRecordings() {
         let dir = Self.recordingsDirectory
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
